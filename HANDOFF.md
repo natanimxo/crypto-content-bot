@@ -167,6 +167,10 @@ into the DB by `scripts/seed_config.py` (`seed_categories`, `seed_channels`, `se
 - Local DNS can drop (scripts fail); `railway config plan` fails on an IaC CLI-version check (not applied); `SIGALRM` does not exist on Windows; DeepSeek's balance lags by minutes (see BACKLOG READ FIRST).
 - Telegram `t.me/s/<handle>` shows only the newest ~20 posts; a handle that answers 200 may be a hijacked or inactive channel (CoinMarketCapNews): check the newest post date AND the title.
 
+## Rotating secrets
+
+`python scripts/rotate_secret.py telegram|database|etherscan` (operator runs it; hidden input, checks the value, sets it on every Railway service via stdin, prints no secret). After a rotation the local `.env` value is dead: run scripts with `railway run --service crypto-content-bot python ...` instead of writing the new value to `.env`. `python scripts/redact_session_secrets.py [--apply]` blanks old secrets in Claude Code's local files (quit Claude Code first).
+
 ## How to check things
 
 ```
