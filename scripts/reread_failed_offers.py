@@ -7,6 +7,8 @@ them again (`offer_reader.enrich_offer(force=True)`, calls tagged `earn_stack_re
     python scripts/reread_failed_offers.py                  # list
     python scripts/reread_failed_offers.py --apply          # re-read them
     python scripts/reread_failed_offers.py --ids 3999605 4032014 --apply     # only these raw_item ids
+
+The list without --ids also holds every read the reader itself marked unsettled (`api_errors`). Run it where the live key is: `railway run --service crypto-content-bot python scripts/reread_failed_offers.py`.
 """
 
 import argparse
@@ -36,15 +38,12 @@ def main() -> int:
             """SELECT r.id AS raw_item_id, r.payload, r.collected_at, r.payload->>'title' AS title, a.decision
                FROM raw_items r JOIN approvals a ON a.raw_item_id = r.id
                WHERE r.category = 'earning_opportunities' AND a.decision = 'pending' AND (r.payload->'enriched'->>'version')::int >= 2
-                 AND COALESCE(r.payload->'enriched'->'read'->'landing'->>'reader', '') = 'failed'
-                 AND COALESCE(r.payload->'enriched'->>'steps_from', '') <> 'landing_page'
                  AND r.id = ANY(%s)""" if args.ids else
             """SELECT r.id AS raw_item_id, r.payload, r.collected_at, r.payload->>'title' AS title, a.decision
                FROM raw_items r JOIN approvals a ON a.raw_item_id = r.id
                WHERE r.category = 'earning_opportunities' AND a.decision = 'pending' AND (r.payload->'enriched'->>'version')::int >= 2
-                 AND COALESCE(r.payload->'enriched'->'read'->'landing'->>'reader', '') = 'failed'
-                 AND COALESCE(r.payload->'enriched'->>'steps_from', '') <> 'landing_page'
-                 AND r.collected_at >= %s""", (args.ids,) if args.ids else (SINCE,))
+                 AND (r.payload->'enriched' ? 'api_errors' OR (COALESCE(r.payload->'enriched'->'read'->'landing'->>'reader', '') = 'failed'
+                 AND COALESCE(r.payload->'enriched'->>'steps_from', '') <> 'landing_page' AND r.collected_at >= %s))""", (args.ids,) if args.ids else (SINCE,))
         rows = [dict(r) for r in cur.fetchall()]
     print(f"{len(rows)} pending offer(s) with a failed landing read:")
     for r in rows:

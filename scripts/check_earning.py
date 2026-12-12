@@ -1057,6 +1057,41 @@ def main():
         LU.nonessential_blocked, ORD.enrich_offer = real_block, real_enrich
     check("ceiling: with it hit, no Earn Stack pre-read runs at card creation (the card still goes out; the tap reads it)", n_pre, [])
 
+    # ---- 2026-12-12: the 15-minute balance watch (a drop of more than $0.20 between readings alerts, saying how much the bot's own log accounts for)
+    drops = []
+    real_send_anomaly = LU._send_anomaly_alert
+    try:
+        LU._send_anomaly_alert = lambda conn, kind, key, text, now, realert: drops.append((kind, text))
+        at = datetime(2026, 12, 11, 11, 0, tzinfo=timezone.utc)
+        for before, after, logged in [(5.00, 4.70, 0.001), (5.00, 4.80, 0.0), (1.00, 0.79, 0.20), (0.50, 5.50, 0.0)]:
+            LU._check_drop(None, {"ts": at, "balance": before, "logged_spend": logged}, after, now=at + timedelta(minutes=15))
+        LU._check_drop(None, None, 4.0)
+    finally:
+        LU._send_anomaly_alert = real_send_anomaly
+    check("balance watch: only a fall of MORE than $0.20 alerts (not exactly $0.20, not a top-up, not the first reading); the text says whether the bot's log accounts for it",
+          (len(drops), "dropped $0.30 in 15 minutes" in drops[0][1], "something else is using the key" in drops[0][1], "the bot itself is spending" in drops[1][1]), (2, True, True, True))
+    import requests as RQ
+    said = []
+    real = (LU.fetch_deepseek_balance, LU._alert_once_per_day, LU.record_balance, LU._minutes_since_last_reading, LU._check_balance, LU._alert_balance_ceiling, LU._check_daily)
+    try:
+        LU._alert_once_per_day = lambda conn, kind, text: said.append(kind)
+        def rejected():
+            raise RQ.HTTPError("401 Client Error", response=types.SimpleNamespace(status_code=401))
+        LU.fetch_deepseek_balance = rejected
+        none_read = LU.watch_balance(types.SimpleNamespace(rollback=lambda: None))
+        stored = []
+        LU.fetch_deepseek_balance = lambda: {"balance": 3.0, "available": True}
+        LU.record_balance = lambda conn, got: stored.append(got["balance"])
+        LU._check_daily = LU._alert_balance_ceiling = lambda conn: None
+        LU._check_balance = lambda conn, b, a: None
+        for age in (5.0, 45.0, None):
+            LU._minutes_since_last_reading = lambda conn, age=age: age
+            LU.run_checks(None)
+    finally:
+        LU.fetch_deepseek_balance, LU._alert_once_per_day, LU.record_balance, LU._minutes_since_last_reading, LU._check_balance, LU._alert_balance_ceiling, LU._check_daily = real
+    check("balance watch: a rejected key (401) alerts instead of failing silently", (said, none_read), (["key_rejected"], None))
+    check("balance watch: the cycle stores a reading only when the poller's last one is older than 30 minutes, or there is none", len(stored), 2)
+
     if FAILS:
         print(f"{len(FAILS)} MISMATCH(ES):")
         for f in FAILS:

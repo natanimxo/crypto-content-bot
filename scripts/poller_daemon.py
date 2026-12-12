@@ -24,6 +24,7 @@ leave the service down until someone notices).
 import logging
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,7 +42,26 @@ logger = logging.getLogger(__name__)
 ERROR_BACKOFF_SECONDS = 15
 
 
+def watch_balance_forever():
+    """The DeepSeek balance every 15 minutes (2026-12-12), in its own thread with its own DB connection so a long write or a stuck long-poll cannot delay it. pipeline/llm_usage.watch_balance stores the
+    reading and alerts on a fall of more than $0.20 between readings, on the low-balance tiers and on a rejected key."""
+    from pipeline import llm_usage
+    from pipeline.db import get_conn
+    while True:
+        try:
+            conn = get_conn()
+            try:
+                balance = llm_usage.watch_balance(conn)
+                logger.info("balance watch: %s", "no reading" if balance is None else f"${balance:.2f}")
+            finally:
+                conn.close()
+        except Exception:
+            logger.exception("balance watch: failed, trying again at the next interval")
+        time.sleep(60 * llm_usage._env_float("LLM_BALANCE_WATCH_MINUTES", llm_usage.DEFAULT_BALANCE_WATCH_MINUTES))
+
+
 def main():
+    threading.Thread(target=watch_balance_forever, name="balance-watch", daemon=True).start()
     logger.info("poller_daemon: starting -- looping bot.approval_poller.run() forever")
     while True:
         try:

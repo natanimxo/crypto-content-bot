@@ -57,6 +57,9 @@ once per collect cycle (scripts/collect_cycle.py).
   * EVERY ATTEMPT is logged: pipeline.http.post_json retries 3x and a request that timed out client-side is still generated and billed by DeepSeek, so record_failure() stores one row per failed
     attempt (error = http_402 / timeout / ..., the earlier attempts as 'kind:retry'). A 4xx was never billed (cost 0); a timeout / connection error / 5xx has no usage block, so its prompt tokens are
     ESTIMATED from the prompt size (+ what a read_url / web_search tool adds) and costed as input -- a guess, flagged by ok=FALSE, so the spend alerts at least see it.
+  * BALANCE WATCH (2026-12-12, after $1.17 left the account in one hour through a key somebody else held: none of it was a call of this bot): the poller reads the balance every 15 minutes
+    (watch_balance), stores it, and alerts at once on a fall of more than LLM_BALANCE_DROP_ALERT_USD (0.20) between two readings, saying how much of it the bot's own log accounts for. A rejected key
+    (401) alerts too. The collect cycle stores a reading only when the poller's last one is over 30 minutes old.
   * DAILY CEILING: once today's logged spend passes LLM_DAILY_CEILING_USD (0.30), or the balance itself has fallen that much since the start of the UTC day (the logged spend can miss what the account is
     billed), the NON-ESSENTIAL calls (NONESSENTIAL_SOURCES: Earn Stack pre-reads, library and joke checks) are refused until the next UTC day and an alert is sent. Taps (reads and writes) are never refused.
   * note_api_error()/read_errors(): a reader that FAILED (API error) is told apart from one that read the page
@@ -95,6 +98,8 @@ DEFAULT_FAILURE_ALERT_COUNT = 3
 DEFAULT_FAILURE_REALERT_MINUTES = 180
 DEFAULT_DAILY_CEILING_USD = 0.30     # env LLM_DAILY_CEILING_USD: past this much spend in a UTC day the NON-ESSENTIAL calls stop until the next day
 NONESSENTIAL_SOURCES = {"earn_stack_preread", "earn_stack_backfill", "wtal_library_bulk", "wtal_jokes_bulk"}      # tagged() sources: Earn Stack pre-reads and the library / joke checks. A tap's write and its read are essential.
+DEFAULT_BALANCE_WATCH_MINUTES = 15  # env LLM_BALANCE_WATCH_MINUTES: how often the always-on poller reads the balance (scripts/poller_daemon.py)
+DEFAULT_DROP_ALERT_USD = 0.20       # env LLM_BALANCE_DROP_ALERT_USD: a fall of MORE than this between two readings alerts at once
 CHARS_PER_TOKEN = 3.5                # prompt size -> tokens when DeepSeek never answered (a timeout): an ESTIMATE
 ASSUMED_TOOL_TOKENS = {"deepseek_read_url": 12000, "deepseek_web_search": 3000}     # what a tool call adds to the context (measured 2026-12: page reads 7k-19k tokens, searches ~2-3k)
 
@@ -551,8 +556,9 @@ def fetch_deepseek_balance_usd() -> float | None:
     return got["balance"] if got else None
 
 
-def log_balance(conn, balance: float, available: bool | None) -> None:
-    """Store this reading (llm_balance_log) with the estimated spend since the previous one: balance falling faster than the estimate says is the thing to catch."""
+def log_balance(conn, balance: float, available: bool | None) -> dict | None:
+    """Store this reading (llm_balance_log) with the estimated spend since the previous one: balance falling faster than the estimate says is the thing to catch. Returns the previous reading
+    {'ts', 'balance', 'logged_spend' (estimated since it)} or None for the first."""
     with dict_cursor(conn) as cur:
         cur.execute("SELECT ts, balance_usd FROM llm_balance_log ORDER BY ts DESC LIMIT 1")
         prev = cur.fetchone()
@@ -563,6 +569,97 @@ def log_balance(conn, balance: float, available: bool | None) -> None:
         cur.execute("INSERT INTO llm_balance_log (balance_usd, is_available, est_spend_since_prev, prev_balance_usd) VALUES (%s, %s, %s, %s)",
                     (balance, available, est, prev["balance_usd"] if prev else None))
     conn.commit()
+    return {"ts": prev["ts"], "balance": float(prev["balance_usd"]), "logged_spend": est} if prev else None
+
+
+def _minutes_since_last_reading(conn) -> float | None:
+    with dict_cursor(conn) as cur:
+        cur.execute("SELECT EXTRACT(EPOCH FROM now() - MAX(ts))::float AS s FROM llm_balance_log")
+        row = cur.fetchone()
+    return row["s"] / 60.0 if row and row["s"] is not None else None
+
+
+def _check_drop(conn, prev: dict | None, balance: float, now: datetime | None = None) -> None:
+    """A fall of MORE than LLM_BALANCE_DROP_ALERT_USD between two readings: one alert per fall (keyed on the earlier reading)."""
+    if not prev:
+        return
+    threshold = _env_float("LLM_BALANCE_DROP_ALERT_USD", DEFAULT_DROP_ALERT_USD)
+    drop = round(prev["balance"] - balance, 4)
+    if drop <= threshold:
+        return
+    now = now or datetime.now(timezone.utc)
+    minutes = (now - prev["ts"]).total_seconds() / 60.0
+    logged = prev.get("logged_spend") or 0.0
+    verdict = ("My log accounts for almost none of it: something else is using the key. Delete it at platform.deepseek.com and set a new one in Railway."
+               if logged < drop / 2 else "My log accounts for most of it: the bot itself is spending this (check the poller and cycle logs for a loop).")
+    _send_anomaly_alert(
+        conn, "balance_drop", prev["ts"].isoformat(),
+        f"🚨 <b>DeepSeek balance dropped ${drop:.2f} in {minutes:.0f} minutes</b>\n${prev['balance']:.2f} → ${balance:.2f}. Calls I logged in that time: ${logged:.4f}.\n{verdict}",
+        now, 10 ** 6,
+    )
+
+
+def _alert_balance_ceiling(conn) -> None:
+    """The balance itself fell the daily ceiling since 00:00 UTC (the log may not show it): say so; ceiling_state() already refuses the non-essential calls."""
+    _ceiling_cache["at"] = 0.0
+    st = ceiling_state(conn)
+    if st["balance_drop"] >= ceiling_usd():
+        _ceiling_cache.update(at=time.monotonic(), hit=True)
+        _alert_once_per_day(
+            conn, "ceiling_balance",
+            f"⛔ <b>The balance fell ${st['balance_drop']:.2f} today</b> (ceiling ${ceiling_usd():g}); the calls I logged add up to only ${st['spend']:.3f}. "
+            "Non-essential calls (Earn Stack pre-reads, library / joke checks) are stopped until 00:00 UTC. Something is spending that the log does not see: compare the DeepSeek dashboard, and rotate the key if it is not this bot.",
+        )
+
+
+def record_balance(conn, got: dict) -> None:
+    """One reading: store it, then the drop alert, the tier alerts and the balance-based ceiling."""
+    prev = None
+    try:
+        prev = log_balance(conn, got["balance"], got["available"])
+    except Exception:
+        logger.exception("llm_usage: could not store the balance reading")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    _check_drop(conn, prev, got["balance"])
+    _check_balance(conn, got["balance"], got["available"])
+    try:
+        _alert_balance_ceiling(conn)
+    except Exception:
+        logger.exception("llm_usage: could not evaluate the balance ceiling")
+        conn.rollback()
+
+
+def _read_balance(conn) -> dict | None:
+    """fetch_deepseek_balance(); a rejected key (401) is alerted here, it would otherwise only be a line in a log."""
+    try:
+        return fetch_deepseek_balance()
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 401:
+            _alert_once_per_day(
+                conn, "key_rejected",
+                "🔑 <b>DeepSeek rejects the API key</b> (HTTP 401). No pre-reads and no writes work until DEEPSEEK_API_KEY in Railway (all three services) holds a valid key.",
+            )
+        raise
+
+
+def watch_balance(conn) -> float | None:
+    """The poller's reading, every LLM_BALANCE_WATCH_MINUTES. Never raises. Returns the balance read."""
+    try:
+        got = _read_balance(conn)
+        if got is None:
+            return None
+        record_balance(conn, got)
+        return got["balance"]
+    except Exception:
+        logger.exception("llm_usage: balance watch failed")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return None
 
 
 def runway(conn, balance: float) -> dict:
@@ -624,29 +721,18 @@ def _check_balance(conn, balance: float, available: bool | None) -> None:
 
 
 def run_checks(conn) -> None:
-    """Once per collect cycle: re-run the daily guards (covers a cycle with no LLM calls), read the DeepSeek balance, STORE it, and send the tiered balance alerts. Never raises."""
+    """Once per collect cycle: re-run the daily guards (covers a cycle with no LLM calls) and the balance alerts. The poller stores the readings every 15 minutes (watch_balance); the cycle stores one only
+    when the last is more than 30 minutes old (the poller is down). Never raises."""
     try:
         _check_daily(conn)
-        got = fetch_deepseek_balance()
+        got = _read_balance(conn)
         if got is None:
             return
-        try:
-            log_balance(conn, got["balance"], got["available"])
-        except Exception:
-            logger.exception("llm_usage: could not store the balance reading")
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-        _check_balance(conn, got["balance"], got["available"])
-        _ceiling_cache["at"] = 0.0
-        st = ceiling_state(conn)
-        if st["balance_drop"] >= ceiling_usd():
-            _ceiling_cache.update(at=time.monotonic(), hit=True)
-            _alert_once_per_day(
-                conn, "ceiling_balance",
-                f"⛔ <b>The balance fell ${st['balance_drop']:.2f} today</b> (ceiling ${ceiling_usd():g}); the calls I logged add up to only ${st['spend']:.3f}. "
-                "Non-essential calls (Earn Stack pre-reads, library / joke checks) are stopped until 00:00 UTC. Something is spending that the log does not see: compare the DeepSeek dashboard, and rotate the key if it is not this bot.",
-            )
+        age = _minutes_since_last_reading(conn)
+        if age is None or age > 30:
+            record_balance(conn, got)
+        else:
+            _check_balance(conn, got["balance"], got["available"])
+            _alert_balance_ceiling(conn)
     except Exception:
         logger.exception("llm_usage: run_checks failed")
