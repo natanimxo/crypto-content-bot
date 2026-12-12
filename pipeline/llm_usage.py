@@ -49,7 +49,7 @@ once per collect cycle (scripts/collect_cycle.py).
 2026-12-12 (the account ran out of balance and nothing warned in time -- see HANDOFF.md):
   * FAILED calls are recorded (ok=False, `error` = http_402 / timeout / ...) by record_failure(), from the offer
     reader and the writer alike; before, a reader call that failed was invisible. A `failures` alert fires when
-    LLM_FAILURE_ALERT_COUNT (3) calls failed within LLM_FAILURE_WINDOW_MINUTES (60), whichever caller made them.
+    LLM_FAILURE_ALERT_COUNT (2, lowered from 3 on 2026-12-12: a run's pre-reads make about two calls) calls failed within LLM_FAILURE_WINDOW_MINUTES (60), whichever caller made them.
   * The balance is STORED at every collect cycle (llm_balance_log, with the estimated spend since the previous
     reading, so estimate and bill can be compared), and the alerts are tiered: LLM_BALANCE_TIERS (default
     "1.00,0.50,0.20"; the lowest tier crossed alerts, once per UTC day per tier), plus `balance_out` at zero or
@@ -94,7 +94,7 @@ DEFAULT_DAILY_SPEND_ALERT_USD = 0.10
 DEFAULT_DAILY_CALLS_ALERT = 150
 DEFAULT_BALANCE_TIERS = "1.00,0.50,0.20"      # USD; env LLM_BALANCE_TIERS (the old single LLM_BALANCE_ALERT_USD is no longer read)
 DEFAULT_FAILURE_WINDOW_MINUTES = 60
-DEFAULT_FAILURE_ALERT_COUNT = 3
+DEFAULT_FAILURE_ALERT_COUNT = 2
 DEFAULT_FAILURE_REALERT_MINUTES = 180
 DEFAULT_DAILY_CEILING_USD = 0.30     # env LLM_DAILY_CEILING_USD: past this much spend in a UTC day the NON-ESSENTIAL calls stop until the next day
 NONESSENTIAL_SOURCES = {"earn_stack_preread", "earn_stack_backfill", "wtal_library_bulk", "wtal_jokes_bulk"}      # tagged() sources: Earn Stack pre-reads and the library / joke checks. A tap's write and its read are essential.

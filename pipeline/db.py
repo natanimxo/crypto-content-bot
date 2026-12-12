@@ -20,7 +20,9 @@ def get_conn():
             "DATABASE_URL is not set. Copy .env.example to .env locally, or set the "
             "DATABASE_URL GitHub Actions Secret in CI."
         )
-    return psycopg2.connect(dsn)
+    # TCP keepalives (2026-12-12): a collector can spend minutes on HTTP with the connection open and silent, and a silent
+    # connection gets dropped on the way ("server closed the connection unexpectedly" on the next query).
+    return psycopg2.connect(dsn, keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=5)
 
 
 def dict_cursor(conn):

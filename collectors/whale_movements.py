@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 
 from pipeline import llm_usage
-from pipeline.db import get_conn
+from pipeline.db import dict_cursor, get_conn
 from pipeline.http import get_json
 from pipeline.run_log import run_log
 from pipeline.score import load_category_config
@@ -104,14 +104,14 @@ ETHERSCAN_CALL_DELAY_SECONDS = 0.35
 # watchlist, and why, are listed after KNOWN_EXCHANGE_ADDRESSES.
 WATCHLIST = [
     {"address": "0xf977814e90da44bfa03b6295a0616a897441acec", "exchange": "Binance"},   # "Binance: Cold Wallet 20"
-    {"address": "0x28c6c06298d514db089934071355e5743bf21d60", "exchange": "Binance"},   # "Binance 14" (added 2026-11-14)
+    {"address": "0x690c3eebf6ee237f00fc96f9766282f096c191cc", "exchange": "Binance"},   # "Binance 151" (added 2026-12-12, replaces "Binance 14")
     {"address": "0xce43851485f437005ef3c1821e250c4d3c53b946", "exchange": "Binance"},   # "Binance 129" (added 2026-12-12, replaces the dormant "Binance 15")
     {"address": "0xb5d85cbf7cb3ee0d56b3bb207d5fc4b82f43f511", "exchange": "Coinbase"},  # "Coinbase 44"
     {"address": "0xa090e606e30bd747d4e6245a1517ebe430f0057e", "exchange": "Coinbase"},  # "Coinbase: Miscellaneous" (added 2026-11-14)
     {"address": "0xf30ba13e4b04ce5dc4d254ae5fa95477800f0eb0", "exchange": "Kraken"},    # "Kraken: Hot Wallet 2"
     {"address": "0xcc282e2004428939ee5149a9e7872f0b4d5d5ec7", "exchange": "Kraken"},    # "Kraken: Hot Wallet 3"
-    {"address": "0x5041ed759dd4afc3a72b8192c143f72f4724081a", "exchange": "OKX"},       # "OKX 7" (added 2026-11-14)
-    {"address": "0xa7efae728d2936e78bda97dc267687568dd593f3", "exchange": "OKX"},       # "OKX 3" (added 2026-11-14)
+    {"address": "0x445f16314284b43dfa1fd3cd77b9dea4a1bebd97", "exchange": "OKX"},       # "OKX 225" (added 2026-12-12, replaces "OKX 7")
+    {"address": "0xa9ac43f5b5e38155a288d1a01d2cbc4478e14573", "exchange": "OKX"},       # "OKX: Hot Wallet 3" (added 2026-12-12, replaces "OKX 3")
     {"address": "0x77134cbc06cb00b66f4c7e623d5fdbf6777635ec", "exchange": "Bitfinex"},  # "Bitfinex: Hot Wallet" (promoted from classification-only 2026-11-14)
 ]
 WATCHLIST_BY_ADDRESS = {w["address"]: w for w in WATCHLIST}
@@ -120,6 +120,19 @@ WATCHLIST_BY_ADDRESS = {w["address"]: w for w in WATCHLIST}
 # 2026-09-10 the same way as WATCHLIST. Deliberately not polled for collection.
 KNOWN_EXCHANGE_ADDRESSES = WATCHLIST + [
     {"address": "0x21a31ee1afc51d94c2efccaa2092ad1028285549", "exchange": "Binance"},   # "Binance 15", retired 2026-12-12 (no transaction since 12-02)
+    {"address": "0x28c6c06298d514db089934071355e5743bf21d60", "exchange": "Binance"},   # "Binance 14", retired 2026-12-12
+    {"address": "0x5041ed759dd4afc3a72b8192c143f72f4724081a", "exchange": "OKX"},       # "OKX 7", retired 2026-12-12
+    {"address": "0xa7efae728d2936e78bda97dc267687568dd593f3", "exchange": "OKX"},       # "OKX 3", retired 2026-12-12
+    # The exchanges' own wallets that the watched ones move funds with (verified 2026-12-12, Etherscan title), so those moves are not read as outside transfers:
+    {"address": "0xf3e9fdd1ae54e5ad88ee540855f83cf3918f4385", "exchange": "Binance"},   # "Binance 152"
+    {"address": "0x037741ef196087b26abfb173b64d05df23fadc72", "exchange": "Binance"},   # "Binance 153"
+    {"address": "0xb772fd70ea293335e5095597083e7da79e22ada7", "exchange": "Binance"},   # "Binance 154"
+    {"address": "0xc6fe7b7fbc7ef114284896a6631251cf54a8c304", "exchange": "Binance"},   # "Binance 157"
+    {"address": "0x3d5dc8d8ef62348e8e2e1abe4aa6d1153b48f232", "exchange": "Binance"},   # "Binance 158"
+    {"address": "0xde1c31ef18a36e44125c641063544ed5d44bfe78", "exchange": "Binance"},   # "Binance 159"
+    {"address": "0x559432e18b281731c054cd703d4b49872be4ed53", "exchange": "OKX"},       # "OKX: Hot Wallet 5"
+    {"address": "0xccdcfc4598f539408fc0393b42905c1e0d24a91e", "exchange": "OKX"},       # "OKX: Cold Wallet 2"
+    {"address": "0x9c22a4039f269e72de6b029b273be059cdbb831c", "exchange": "OKX"},       # "OKX 221"
     # Retired from the watchlist 2026-11-14 as dormant, kept for counterparty classification:
     {"address": "0x631fc1ea2270e98fbd9d92658ece0f5a269aa161", "exchange": "Binance"},
     {"address": "0x71660c4005ba85c37ccec55d0c4493e66fe775d3", "exchange": "Coinbase"},
@@ -417,7 +430,7 @@ def _title(exchange: str, direction: str, amount: float, symbol: str, value_usd:
 
 
 def _build_item(tx: dict, watched_address: str, exchange: str, symbol: str,
-                 value_usd: float, amount: float, is_token: bool) -> tuple[str, dict] | None:
+                 value_usd: float, amount: float, is_token: bool, stored: set[str] = frozenset()) -> tuple[str, dict] | None:
     from_addr = (tx.get("from") or "").lower()
     to_addr = (tx.get("to") or "").lower()
 
@@ -432,6 +445,17 @@ def _build_item(tx: dict, watched_address: str, exchange: str, symbol: str,
     if not counterparty:
         return None
 
+    tx_hash = tx.get("hash")
+    if not tx_hash:
+        return None
+    # (tx_hash, watched_address, direction) rather than tx_hash alone: an
+    # exchange<->exchange transfer touches two watchlist entries, and each is
+    # collected from that wallet's own txlist/tokentx call — this keeps both
+    # perspectives distinct rather than colliding on the UNIQUE constraint.
+    external_id = f"{tx_hash}:{watched_address}:{direction}"
+    if external_id in stored:
+        return None  # an earlier cycle stored it: do not look the counterparty up again (the 12h window overlaps every cycle)
+
     # Classify against the BROADER known-exchange set, not just WATCHLIST —
     # see the block comment above WATCHLIST for the live bug this fixes.
     counterparty_entry = KNOWN_EXCHANGE_BY_ADDRESS.get(counterparty)
@@ -444,15 +468,6 @@ def _build_item(tx: dict, watched_address: str, exchange: str, symbol: str,
     likely_institutional = (
         counterparty_entry is None and sent_count is not None and sent_count >= INSTITUTIONAL_SENT_TX_THRESHOLD
     )
-
-    tx_hash = tx.get("hash")
-    if not tx_hash:
-        return None
-    # (tx_hash, watched_address, direction) rather than tx_hash alone: an
-    # exchange<->exchange transfer touches two watchlist entries, and each is
-    # collected from that wallet's own txlist/tokentx call — this keeps both
-    # perspectives distinct rather than colliding on the UNIQUE constraint.
-    external_id = f"{tx_hash}:{watched_address}:{direction}"
 
     payload = {
         "title": _title(exchange, direction, amount, symbol, value_usd),
@@ -488,6 +503,10 @@ def collect() -> int:
                 conn, CATEGORY, SOURCE_NAME, "api", {"watchlist_size": len(WATCHLIST)}
             )
 
+            with dict_cursor(conn) as cur:
+                cur.execute("SELECT external_id FROM raw_items WHERE category = %s AND collected_at > now() - interval '3 days'", (CATEGORY,))
+                stored = {r["external_id"] for r in cur.fetchall()}
+            conn.commit()  # no transaction left open across the minutes of HTTP below
             eth_price = _get_eth_price_usd()
             token_price_cache: dict[str, float | None] = {}
 
@@ -496,12 +515,15 @@ def collect() -> int:
             stale_skipped = 0
             address_errors: list[str] = []
             window_active: set[str] = set()  # wallets that returned any tx in the fetch window
+            per_wallet: dict[str, int] = {}  # rows fetched per wallet, so a wallet going quiet shows in run_logs before the 7-day alert
             now_ts = int(time.time())
             start_block = _start_block(now_ts)
 
             for entry in WATCHLIST:
                 address = entry["address"]
                 exchange = entry["exchange"]
+                label = f"{exchange} {address[:8]}"
+                rows_before = fetched_count
 
                 # PER-ADDRESS ISOLATION (2026-11-14, Phase 2): one wallet's Etherscan call timing out
                 # must not discard the other seven (the 2026-11-03 incident took the whole cycle). Items
@@ -521,7 +543,7 @@ def collect() -> int:
                         value_usd = value_eth * eth_price
                         if value_usd < min_usd:
                             continue
-                        item = _build_item(tx, address, exchange, "ETH", value_usd, value_eth, is_token=False)
+                        item = _build_item(tx, address, exchange, "ETH", value_usd, value_eth, is_token=False, stored=stored)
                         if item:
                             items.append(item)
 
@@ -549,15 +571,17 @@ def collect() -> int:
                         if value_usd < min_usd:
                             continue
                         item = _build_item(tx, address, exchange, tx.get("tokenSymbol") or "?",
-                                            value_usd, token_amount, is_token=True)
+                                            value_usd, token_amount, is_token=True, stored=stored)
                         if item:
                             items.append(item)
                 except Exception as exc:
                     address_errors.append(address)
                     logger.warning("whale_movements: %s (%s) failed, continuing with the other wallets: %s",
                                    exchange, address, exc)
+                per_wallet[label] = fetched_count - rows_before
 
             state["details"]["address_errors"] = len(address_errors)
+            state["details"]["per_wallet_rows"] = per_wallet
             if len(address_errors) == len(WATCHLIST):
                 raise RuntimeError(f"all {len(WATCHLIST)} watchlist wallets failed (Etherscan down or key problem)")
             # Dormancy check: a wallet that returned nothing in the window is the only one that needs
@@ -577,7 +601,6 @@ def collect() -> int:
 
             # A transaction is ONE event however many sources report it: drop any move whose hash the Whale Alert channel collector
             # (collectors/whale_alert.py) already stored. That collector skips hashes Etherscan stored, so the dedupe holds in both directions.
-            from pipeline.db import dict_cursor
             with dict_cursor(conn) as cur:
                 cur.execute("SELECT DISTINCT lower(payload->>'tx_hash') h FROM raw_items WHERE category = %s AND payload->>'source' = 'whale_alert' AND collected_at > now() - interval '3 days'", (CATEGORY,))
                 wa_hashes = {r["h"] for r in cur.fetchall()}

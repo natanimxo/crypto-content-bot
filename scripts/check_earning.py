@@ -963,19 +963,21 @@ def main():
           ((round(rw["est_per_day"], 3), round(rw["measured_per_day"], 3), round(rw["days"])), (rw_short["measured_per_day"], round(rw_short["burn_per_day"], 3)), rw_none["days"]), ((0.01, 0.05, 98), (None, 0.01), None))
     check("runway: the text says when the balance falls faster than the recorded calls explain", ("falling faster" in LU.runway_text(rw), "falling faster" in LU.runway_text(rw_short)), (True, False))
 
-    # the failure alert: 3 failed calls in an hour, any caller
+    # the failure alert: 2 failed calls in an hour, any caller (retries of one call count once)
     alerts = []
     real = (LU._send_anomaly_alert, LU.dict_cursor)
     try:
         LU._send_anomaly_alert = lambda conn, kind, key, text, now, realert: alerts.append((kind, key, text))
-        LU.dict_cursor = lambda conn: FakeCur([[{"error": "http_402", "n": 2, "categories": "earning_opportunities"}]])
+        LU.dict_cursor = lambda conn: FakeCur([[{"error": "http_402", "n": 1, "categories": "earning_opportunities"}]])
         LU._check_failures(None)
-        n_two = len(alerts)
+        n_one = len(alerts)
         LU.dict_cursor = lambda conn: FakeCur([[{"error": "http_402", "n": 4, "categories": "earning_opportunities"}, {"error": "timeout", "n": 1, "categories": "news"}]])
+        LU._check_failures(None)
+        LU.dict_cursor = lambda conn: FakeCur([[{"error": "timeout", "n": 2, "categories": "news"}]])
         LU._check_failures(None)
     finally:
         LU._send_anomaly_alert, LU.dict_cursor = real
-    check("failure alert: 2 failed calls stay quiet; 5 (4x 402) alert, name the reasons and say a 402 means top up", (n_two, len(alerts), alerts[0][:2], "http_402 x4" in alerts[0][2], "top up" in alerts[0][2], "NOT cached" in alerts[0][2]), (0, 1, ("failures", "all"), True, True, True))
+    check("failure alert: 1 failed call stays quiet; 2 alert; 5 (4x 402) alert, name the reasons and say a 402 means top up", (n_one, len(alerts), alerts[0][:2], "http_402 x4" in alerts[0][2], "top up" in alerts[0][2], "NOT cached" in alerts[0][2]), (0, 2, ("failures", "all"), True, True, True))
 
     # ---- 2026-12-12: every attempt is logged (a timed-out request is still billed); the daily ceiling stops the non-essential calls
     rows = []
