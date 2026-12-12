@@ -956,7 +956,7 @@ for _wtal_cat in ("dark_history", "unusual_deaths", "world_records", "conspiraci
     register_scorer(_wtal_cat)(lambda conn, raw_item_id, payload: _wtal_library_quality(payload))
 
 
-# exchange_listings (2026-11-15, operator-approved: spot token listings on Binance / OKX / Bybit / KuCoin).
+# exchange_listings (2026-11-15, operator-approved: spot token listings on Binance / OKX / KuCoin; Bybit dropped 2026-12-12).
 # Pure function of the stored payload -- the collector already resolved everything (prior listings on the
 # other tracked exchanges, the trading start time), so scoring needs no query.
 #
@@ -972,7 +972,7 @@ for _wtal_cat in ("dark_history", "unusual_deaths", "world_records", "conspiraci
 #   * `credibility` is flat: it is the exchange's own announcement.
 #   * `actionability` is whether the announcement gives a trading start time still in the future (a window to
 #     act on); unknown is a neutral 60, never coded as clear.
-EXCHANGE_LISTINGS_TIER = {"binance": 100.0, "okx": 80.0, "bybit": 70.0, "kucoin": 55.0}
+EXCHANGE_LISTINGS_TIER = {"binance": 100.0, "okx": 80.0, "kucoin": 55.0}
 EXCHANGE_LISTINGS_PRIOR_NOVELTY = {0: 100.0, 1: 70.0, 2: 45.0}   # 3+ prior listings -> 25
 EXCHANGE_LISTINGS_MAX_AGE_HOURS = 24.0   # kept in sync with pipeline/select_candidates.py FRESHNESS_MAX_AGE_HOURS
 

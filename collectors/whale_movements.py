@@ -105,7 +105,7 @@ ETHERSCAN_CALL_DELAY_SECONDS = 0.35
 WATCHLIST = [
     {"address": "0xf977814e90da44bfa03b6295a0616a897441acec", "exchange": "Binance"},   # "Binance: Cold Wallet 20"
     {"address": "0x28c6c06298d514db089934071355e5743bf21d60", "exchange": "Binance"},   # "Binance 14" (added 2026-11-14)
-    {"address": "0x21a31ee1afc51d94c2efccaa2092ad1028285549", "exchange": "Binance"},   # "Binance 15" (added 2026-11-14)
+    {"address": "0xce43851485f437005ef3c1821e250c4d3c53b946", "exchange": "Binance"},   # "Binance 129" (added 2026-12-12, replaces the dormant "Binance 15")
     {"address": "0xb5d85cbf7cb3ee0d56b3bb207d5fc4b82f43f511", "exchange": "Coinbase"},  # "Coinbase 44"
     {"address": "0xa090e606e30bd747d4e6245a1517ebe430f0057e", "exchange": "Coinbase"},  # "Coinbase: Miscellaneous" (added 2026-11-14)
     {"address": "0xf30ba13e4b04ce5dc4d254ae5fa95477800f0eb0", "exchange": "Kraken"},    # "Kraken: Hot Wallet 2"
@@ -119,6 +119,7 @@ WATCHLIST_BY_ADDRESS = {w["address"]: w for w in WATCHLIST}
 # Broader classification-only set (see block comment above) — verified
 # 2026-09-10 the same way as WATCHLIST. Deliberately not polled for collection.
 KNOWN_EXCHANGE_ADDRESSES = WATCHLIST + [
+    {"address": "0x21a31ee1afc51d94c2efccaa2092ad1028285549", "exchange": "Binance"},   # "Binance 15", retired 2026-12-12 (no transaction since 12-02)
     # Retired from the watchlist 2026-11-14 as dormant, kept for counterparty classification:
     {"address": "0x631fc1ea2270e98fbd9d92658ece0f5a269aa161", "exchange": "Binance"},
     {"address": "0x71660c4005ba85c37ccec55d0c4493e66fe775d3", "exchange": "Coinbase"},
@@ -256,10 +257,14 @@ def _get_token_price_usd(contract_address: str) -> float | None:
 # saw 1; Kraken Hot Wallet 2 had 1, the old page saw 0). Now each call asks Etherscan for everything
 # since a block ~FETCH_WINDOW_HOURS ago (one getblocknobytime call per cycle, shared by every wallet),
 # up to Etherscan's 10,000-row page. 12h = the 4h cycle plus room for a missed or late cycle
-# (re-seen transactions are free: raw_items is UNIQUE on external_id). If a wallet ever fills the
-# whole 10,000-row page the window is truncated -- logged loudly, never silent.
+# (re-seen transactions are free: raw_items is UNIQUE on external_id).
+# 2026-12-12: Etherscan now returns at most 1,000 rows per call, whatever `offset` asks for. The old
+# single call with offset=10,000 was silently cut (Kraken Hot Wallet 2: 1,000 rows = 4.5h of the 12h)
+# and the "full page" error could never fire. The window is now read block by block downwards until a
+# short page; if MAX_WINDOW_PAGES is not enough the truncation is logged as an error.
 FETCH_WINDOW_HOURS = 12
-ETHERSCAN_MAX_PAGE = 10_000
+ETHERSCAN_MAX_PAGE = 1000
+MAX_WINDOW_PAGES = 30
 
 
 def _start_block(now_ts: int) -> int:
@@ -271,19 +276,36 @@ def _start_block(now_ts: int) -> int:
 
 
 def _fetch_window(action: str, address: str, start_block: int) -> list[dict]:
-    body = _etherscan_get({
-        "module": "account", "action": action, "address": address,
-        "startblock": start_block, "endblock": 99999999,
-        "page": 1, "offset": ETHERSCAN_MAX_PAGE, "sort": "desc",
-    })
-    result = body.get("result")
-    if not isinstance(result, list):
-        return []  # "No transactions found" arrives as a string/empty -- same as before
-    if len(result) >= ETHERSCAN_MAX_PAGE:
-        logger.error("whale_movements: %s %s returned a FULL %d-row page -- the %dh window is truncated "
-                     "for this wallet (shrink FETCH_WINDOW_HOURS or paginate)",
-                     action, address, ETHERSCAN_MAX_PAGE, FETCH_WINDOW_HOURS)
-    return result
+    """Every `action` row for the wallet since start_block, newest first. Pages by block number: a full page may
+    cut its oldest block in half, so that block is dropped and read again as the top of the next call."""
+    rows: list[dict] = []
+    end_block = 99999999
+    for page in range(MAX_WINDOW_PAGES):
+        result = _etherscan_get({
+            "module": "account", "action": action, "address": address,
+            "startblock": start_block, "endblock": end_block,
+            "page": 1, "offset": ETHERSCAN_MAX_PAGE, "sort": "desc",
+        }).get("result")
+        if not isinstance(result, list):
+            if page:    # an error part-way down: what we have is newer than what is missing, keep it and say so
+                logger.error("whale_movements: %s %s failed after %d rows -- the %dh window is truncated",
+                             action, address, len(rows), FETCH_WINDOW_HOURS)
+            return rows  # "No transactions found" arrives as a string/empty
+        if len(result) < ETHERSCAN_MAX_PAGE:
+            return rows + result
+        oldest = int(result[-1]["blockNumber"])
+        newer = [r for r in result if int(r["blockNumber"]) > oldest]
+        if newer:
+            rows += newer
+            end_block = oldest
+        else:    # one block alone fills a page: take what came and step past it
+            logger.error("whale_movements: %s %s has over %d rows in block %d -- the rest of that block is skipped",
+                         action, address, ETHERSCAN_MAX_PAGE, oldest)
+            rows += result
+            end_block = oldest - 1
+    logger.error("whale_movements: %s %s still had more after %d pages -- the %dh window is truncated for this wallet",
+                 action, address, MAX_WINDOW_PAGES, FETCH_WINDOW_HOURS)
+    return rows
 
 
 def _fetch_native_txs(address: str, start_block: int) -> list[dict]:

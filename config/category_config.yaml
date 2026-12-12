@@ -799,15 +799,15 @@ technique_explainer:
     attacker or a motive, never add an incident or a figure that is not in the facts, no advice about money.
 
 exchange_listings:
-  # Added 2026-11-15 (Phase 4, operator direction) -- new SPOT token listings announced by Binance, OKX, Bybit and
+  # Added 2026-11-15 (Phase 4, operator direction) -- new SPOT token listings announced by Binance, OKX and
   # KuCoin, for Crypto Wall Street only. Perpetuals, futures, tokenized stocks, new trading pairs and delistings are
   # excluded by a strict title filter (collectors/exchange_listings.py). Upbit and Coinbase are deliberately out until
-  # these four have a track record. No price, no market data -- facts only.
+  # these have a track record. No price, no market data -- facts only.
   #
   # Every weight is a PRIOR: there is no operator decision history for this category yet. Re-fit with
   # scripts/calibration_report.py after ~20 decisions, the way whale_movements' impact weight was.
   score_weights:
-    impact: 0.35          # the exchange's tier (Binance 100 / OKX 80 / Bybit 70 / KuCoin 55) -- a judgement, not a
+    impact: 0.35          # the exchange's tier (Binance 100 / OKX 80 / KuCoin 55) -- a judgement, not a
                             # fit. The gaps are sized so a REPEAT listing on the lowest tier falls under the review
                             # threshold while the same repeat on Binance does not.
     novelty: 0.35         # the prior-listing fact as a number: 0 earlier listings on the other tracked exchanges = 100,

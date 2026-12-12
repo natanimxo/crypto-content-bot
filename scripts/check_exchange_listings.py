@@ -57,12 +57,6 @@ def main():
         ("okx", "OKX to list ONDSUSD and DDOGUSD Equity X-Perps", []),
         ("okx", "OKX to list TradFi perpetual futures for XLV, EIDO and EWZS", []),
         ("okx", "OKX completed VELODROME token migration", []),
-        ("bybit", "Bybit to List KOR Protocol (KOR) on Spot", ["KOR"]),
-        ("bybit", "Bybit to list Based (BASED) on Spot", ["BASED"]),
-        ("bybit", "Bybit to List   ARCIUM (ARX) on Spot", ["ARX"]),
-        ("bybit", "New listing: OROCHIUSDT Perpetual Contract in Innovation Zone, with up to 50x leverage", []),
-        ("bybit", "New listing: Listing of FNUSDT on Bybit TradFi Perpetual on Nov 6, 2026, 11:00AM UTC", []),
-        ("bybit", "[Selected regions only] New listing: GRVT/USDT | Grab a share of the 2,500,000 GRVT prize pool", []),
         ("kucoin", "World Premiere: Matrix (MTX) Listed on KuCoin", ["MTX"]),
         ("kucoin", "HODLer Airdrops: Kor Protocol (KOR) World Premiere Listing on KuCoin", ["KOR"]),
         ("kucoin", "Ritual (RITUAL) Listed on KuCoin", ["RITUAL"]),
@@ -100,18 +94,18 @@ def main():
         return {"external_id": ext or f"{ex}:{sym}:{days}", "exchange_key": ex, "exchange": L.DISPLAY[ex], "token_name": name,
                 "symbol": sym, "ts_ms": int(ts.timestamp() * 1000), "published_at": ts.isoformat(), "flags": []}
     batch = [
-        cand("bybit", "KOR Protocol", "KOR", 1),
+        cand("binance", "KOR Protocol", "KOR", 1),
         cand("kucoin", "Kor Protocol", "KOR", 2),
-        cand("bybit", "KOR Protocol", "KOR", 3),          # Bybit announcing the SAME token again two days later
+        cand("binance", "KOR Protocol", "KOR", 3),        # Binance announcing the SAME token again two days later
         cand("okx", "Kor Protocol", "KOR", 40),           # 40 days on: a real third listing
         cand("binance", "Predict", "PREDICT", 5),
     ]
     L.attach_prior_listings(batch, [])
     check("first listing has no prior", batch[0]["prior_count"], 0)
-    check("second exchange sees the first", [p["exchange"] for p in batch[1]["prior_listings"]], ["Bybit"])
+    check("second exchange sees the first", [p["exchange"] for p in batch[1]["prior_listings"]], ["Binance"])
     check("same-exchange repeat within 30d is a duplicate", batch[2]["duplicate"], True)
     check("a genuine new exchange is not a duplicate", batch[3]["duplicate"], False)
-    check("later listing sees one line per exchange", [p["exchange"] for p in batch[3]["prior_listings"]], ["Bybit", "KuCoin"])
+    check("later listing sees one line per exchange", [p["exchange"] for p in batch[3]["prior_listings"]], ["Binance", "KuCoin"])
     check("unrelated token has no prior", batch[4]["prior_count"], 0)
     # the database's own rows count as history
     known = [dict(cand("binance", "Gensyn", "AIGENSYN", 0, "binance:x:aigensyn"))]
@@ -138,66 +132,82 @@ def main():
     check("kucoin with 3 prior listings and no stated start sits at the threshold", score("kucoin", 3, start=False) <= 51.0, True)
 
     # ---- output guard
-    prior_one = {"prior_listings": [{"exchange": "Bybit"}], "trading_start": None}
-    thin = {"Binance": "2024-09", "OKX": "2024-11", "Bybit": "2025-03", "KuCoin": "2026-03"}   # KuCoin's record is the short one
-    prior_none = {"exchange": "Bybit", "prior_listings": [], "trading_start": None, "record_since": thin}
+    prior_one = {"prior_listings": [{"exchange": "Binance"}], "trading_start": None}
+    thin = {"Binance": "2025-03", "OKX": "2024-11", "KuCoin": "2026-03"}   # KuCoin's record is the short one
+    prior_none = {"exchange": "Binance", "prior_listings": [], "trading_start": None, "record_since": thin}
     with_start = {"exchange": "KuCoin", "prior_listings": [], "trading_start": "2026-11-11T11:00:00+00:00", "record_since": thin}
 
     def issues(parsed, payload):
         return _find_listing_issues(parsed, payload)
     check("clean post with a prior listing",
-          issues({"title": "OKX lists Canton (CC); Bybit listed Nov 7", "paragraphs": ["OKX listed Canton (CC). Bybit announced the token on Nov 7, so it was already listed on another tracked exchange."]}, prior_one), [])
+          issues({"title": "OKX lists Canton (CC); Binance listed Nov 7", "paragraphs": ["OKX listed Canton (CC). Binance announced the token on Nov 7, so it was already listed on another tracked exchange."]}, prior_one), [])
     check("clean post with no prior listing",
-          issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR Protocol (KOR) on Nov 2. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none), [])
+          issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR Protocol (KOR) on Nov 2. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none), [])
     check("price talk is rejected",
-          bool(issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026. The price could rally."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026. The price could rally."]}, prior_none)), True)
     check("'debut' is rejected",
-          bool(issues({"title": "Bybit lists KOR in a debut", "paragraphs": ["Bybit listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR in a debut", "paragraphs": ["Binance listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
     check("'first' without 'tracked' is rejected",
-          bool(issues({"title": "Bybit lists KOR first", "paragraphs": ["Bybit listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR first", "paragraphs": ["Binance listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
     check("'first among the tracked exchanges' is allowed",
-          issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR, the first among the tracked exchanges since Mar 2026 to do so. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none), [])
+          issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR, the first among the tracked exchanges since Mar 2026 to do so. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none), [])
     check("a prior exchange left out is rejected",
           bool(issues({"title": "OKX lists Canton (CC)", "paragraphs": ["OKX listed Canton (CC) on Feb 12 and the token was already listed elsewhere among the tracked exchanges."]}, prior_one)), True)
     check("prior listing buried after the second sentence is rejected",
-          bool(issues({"title": "OKX lists Canton (CC)", "paragraphs": ["OKX listed Canton (CC). The listing was announced on Feb 12. The announcement came after a long period. Bybit had announced it on Nov 7."]}, prior_one)), True)
+          bool(issues({"title": "OKX lists Canton (CC)", "paragraphs": ["OKX listed Canton (CC). The listing was announced on Feb 12. The announcement came after a long period. Binance had announced it on Nov 7."]}, prior_one)), True)
     check("'no earlier listing' when the record shows one is rejected",
-          bool(issues({"title": "OKX lists Canton (CC); Bybit listed Nov 7", "paragraphs": ["Bybit announced it on Nov 7, yet no earlier listing exists among the tracked exchanges."]}, prior_one)), True)
+          bool(issues({"title": "OKX lists Canton (CC); Binance listed Nov 7", "paragraphs": ["Binance announced it on Nov 7, yet no earlier listing exists among the tracked exchanges."]}, prior_one)), True)
     check("'already listed' when the record shows none is rejected",
-          bool(issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR, already listed on the tracked exchanges. No earlier listing appears among the tracked exchanges."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR, already listed on the tracked exchanges. No earlier listing appears among the tracked exchanges."]}, prior_none)), True)
     check("a trading time nobody stated is rejected",
-          bool(issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026. Trading opens soon."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR. No earlier listing appears among the other tracked exchanges since Mar 2026. Trading opens soon."]}, prior_none)), True)
     check("a stated trading time is fine (and the window is the OTHER exchanges' latest start: Mar 2025 for a KuCoin listing)",
           issues({"title": "KuCoin lists Matrix (MTX)", "paragraphs": ["KuCoin listed Matrix (MTX). No earlier listing appears among the other tracked exchanges since Mar 2025. Trading opens Nov 11 at 11:00 UTC."]}, with_start), [])
 
     # ---- THIN RECORD: "no earlier listing" must carry its window, so it can never read as "never listed anywhere"
-    check("the record window for a Bybit listing is KuCoin's start", listing_record_window(prior_none), "Mar 2026")
-    check("the record window for a KuCoin listing is Bybit's start (KuCoin's own is not 'another exchange')", listing_record_window(with_start), "Mar 2025")
+    check("the record window for a Binance listing is KuCoin's start", listing_record_window(prior_none), "Mar 2026")
+    check("the record window for a KuCoin listing is Binance's start (KuCoin's own is not 'another exchange')", listing_record_window(with_start), "Mar 2025")
     check("'no earlier listing' without the window is rejected",
-          bool(issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR Protocol (KOR). No earlier listing appears among the other tracked exchanges."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR Protocol (KOR). No earlier listing appears among the other tracked exchanges."]}, prior_none)), True)
     check("the WRONG window is rejected (Mar 2025 quoted for a record that starts Mar 2026)",
-          bool(issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR Protocol (KOR). No earlier listing appears among the other tracked exchanges since Mar 2025."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR Protocol (KOR). No earlier listing appears among the other tracked exchanges since Mar 2025."]}, prior_none)), True)
     check("'first' with 'tracked' but no 'since' is rejected",
-          bool(issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit is the first tracked exchange to list KOR. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
+          bool(issues({"title": "Binance lists KOR", "paragraphs": ["Binance is the first tracked exchange to list KOR. No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
     check("with an earlier listing on record, 'the first tracked announcement' is just the record's order and is allowed",
-          issues({"title": "OKX lists Canton (CC); Bybit listed Nov 7", "paragraphs": ["OKX listed Canton (CC). Bybit made the first tracked announcement on Nov 7, so the token was already listed on another tracked exchange."]}, prior_one), [])
+          issues({"title": "OKX lists Canton (CC); Binance listed Nov 7", "paragraphs": ["OKX listed Canton (CC). Binance made the first tracked announcement on Nov 7, so the token was already listed on another tracked exchange."]}, prior_one), [])
     check("'not already listed' under a NO record is not a contradiction",
-          issues({"title": "Bybit lists KOR", "paragraphs": ["Bybit listed KOR Protocol (KOR). The token is not already listed elsewhere: no earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none), [])
-    for phrase in ("Bybit newly listed KOR.", "KOR is a new token on Bybit.", "Bybit is the only tracked exchange with KOR.", "KOR is a sole listing."):
-        check(f"{phrase!r} is rejected", bool(issues({"title": "Bybit lists KOR", "paragraphs": [phrase + " No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
+          issues({"title": "Binance lists KOR", "paragraphs": ["Binance listed KOR Protocol (KOR). The token is not already listed elsewhere: no earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none), [])
+    for phrase in ("Binance newly listed KOR.", "KOR is a new token on Binance.", "Binance is the only tracked exchange with KOR.", "KOR is a sole listing."):
+        check(f"{phrase!r} is rejected", bool(issues({"title": "Binance lists KOR", "paragraphs": [phrase + " No earlier listing appears among the other tracked exchanges since Mar 2026."]}, prior_none)), True)
 
-    # ---- the digest line: position among the four, who already lists it, and the window when it is a 'first'
+    # ---- the digest line: position among the three, who already lists it, and the window when it is a 'first'
     def line(ex_key, ex_name, prior_exchanges):
         p = {"exchange": ex_name, "exchange_key": ex_key, "token_name": "Predict", "symbol": "PREDICT", "record_since": thin,
              "prior_listings": [{"exchange": n, "exchange_key": n.lower()} for n in prior_exchanges], "trading_start": None}
         return render_exchange_listings({"payload": p})
     first = line("binance", "Binance", [])
-    fourth = line("kucoin", "KuCoin", ["Binance", "OKX", "Bybit"])
-    check("a first listing reads as 1st with a green dot and its window", ("1st of 4" in first, first.startswith("\U0001F7E2"), "since Mar 2025" in first or "since Mar 2026" in first), (True, True, True))
-    check("a fourth listing reads as 4th with a plain dot and names who already lists it", ("4th of 4" in fourth, fourth.startswith("⚪"), "already on Binance, OKX, Bybit" in fourth), (True, True, True))
-    check("the two are visibly different at a glance", first[:1] != fourth[:1] and "1st" not in fourth, True)
+    third = line("kucoin", "KuCoin", ["Binance", "OKX"])
+    check("a first listing reads as 1st with a green dot and its window", ("1st of 3" in first, first.startswith("\U0001F7E2"), "since Mar 2025" in first or "since Mar 2026" in first), (True, True, True))
+    check("a third listing reads as 3rd with a plain dot and names who already lists it", ("3rd of 3" in third, third.startswith("⚪"), "already on Binance, OKX" in third), (True, True, True))
+    check("the two are visibly different at a glance", first[:1] != third[:1] and "1st" not in third, True)
     check("the same exchange's earlier announcement does not count as 'another exchange already lists it'",
-          "2nd of 4" in line("okx", "OKX", ["Bybit", "OKX"]), True)
+          "2nd of 3" in line("okx", "OKX", ["Binance", "OKX"]), True)
+
+    # ---- Bybit is out (2026-12-12): not fetched, not in the record, and its stored rows are not compared against
+    check("three tracked exchanges", L.EXCHANGES, ["binance", "okx", "kucoin"])
+
+    class _Cur:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, *a): pass
+        def fetchall(self):
+            return [{"external_id": f"{e}:1", "payload": {"exchange_key": e, "exchange": e, "symbol": "KOR", "published_at": "2026-11-01T00:00:00+00:00"}}
+                    for e in ("bybit", "okx")]
+    real_cursor, L.dict_cursor = L.dict_cursor, lambda conn: _Cur()
+    try:
+        check("stored Bybit rows are left out of the record", [k["exchange_key"] for k in L._load_known(None)], ["okx"])
+    finally:
+        L.dict_cursor = real_cursor
 
     if FAILS:
         print(f"{len(FAILS)} MISMATCH(ES):")

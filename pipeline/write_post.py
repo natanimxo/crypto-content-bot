@@ -971,7 +971,7 @@ def _find_reader_advice(parsed: dict) -> list[str]:
 # Exchange-listings guard (2026-11-15, operator-approved: "no price -- a stale number reads as a call, and we have no
 # guardrail that makes that safe"; and "the prior-listing fact must be prominent, not a footnote"). Both are checked
 # on the output, not just requested: a listing post is rejected if it talks price or performance, claims a debut
-# the four-exchange record cannot support, or buries (or omits) the prior-listing fact.
+# the three-exchange record cannot support, or buries (or omits) the prior-listing fact.
 _LISTING_PRICE_RE = re.compile(
     r"\b(?:price|prices|pump\w*|rall(?:y|ies|ied)|surg\w*|jump\w*|soar\w*|moon\w*|bullish|bearish|upside|"
     r"spik\w*|gains?|expected to (?:rise|climb|gain))\b", re.IGNORECASE)
@@ -996,14 +996,14 @@ def _find_listing_issues(parsed: dict, payload: dict) -> list[str]:
                       f"prior-listing record, nothing about price or what the listing might do")
     m = _LISTING_ABSOLUTE_RE.search(text)
     if m:
-        issues.append(f"\"{m.group(0)}\" claims more than the four-exchange record shows -- say 'not previously listed on the "
+        issues.append(f"\"{m.group(0)}\" claims more than the three-exchange record shows -- say 'not previously listed on the "
                       f"other tracked exchanges' instead")
     # "First" is only a risk when the record shows NO earlier listing (then it reads as "first anywhere"). When it
     # does show one, "the first tracked announcement was Binance's" is simply the record's own order of events.
     for sentence in ([] if payload.get("prior_listings") else _SENTENCE_SPLIT_RE.split(text)):
         if re.search(r"\bfirst\b", sentence, re.IGNORECASE) and not (
                 re.search(r"\btracked\b", sentence, re.IGNORECASE) and re.search(r"\bsince\b", sentence, re.IGNORECASE)):
-            issues.append("a sentence says 'first' without 'tracked' and 'since <month year>' -- the record covers four "
+            issues.append("a sentence says 'first' without 'tracked' and 'since <month year>' -- the record covers three "
                           "exchanges and a short period only, so drop 'first' or say 'first among the tracked exchanges since "
                           "<month year>'")
             break

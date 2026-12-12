@@ -1,22 +1,21 @@
-"""Exchange listings collector (Phase 4, 2026-11-15) -- new SPOT token listings announced by four
+"""Exchange listings collector (Phase 4, 2026-11-15) -- new SPOT token listings announced by three
 exchanges, with the one fact a reader cannot get from the announcement itself: whether the token is
-ALREADY listed on another tracked exchange, from our own record of every listing the four have announced.
+ALREADY listed on another tracked exchange, from our own record of every listing the three have announced.
 
 Operator-approved scope (2026-11-15):
   * Crypto Wall Street only (a market-moving event, written in the market-desk voice).
-  * Binance, OKX, Bybit, KuCoin -- spot token listings only. Perpetuals, futures, margin, tokenized
+  * Binance, OKX, KuCoin -- spot token listings only. Perpetuals, futures, margin, tokenized
     stocks, equity perps, collateral additions, new trading PAIRS for a token an exchange already lists,
     delistings and migrations are all excluded by a deliberately STRICT title filter; if it is too strict
     it shows up as zero volume and gets loosened, not the other way round.
   * Upbit and Coinbase are deliberately NOT here yet (Coinbase's blog is 403 to scripts, Upbit's API
-    failed certificate verification from the dev machine -- retry Upbit from Railway once these four have
+    failed certificate verification from the dev machine -- retry Upbit from Railway once these have
     a track record; Korean listings move prices harder than most).
   * No price, no market data. A stale number reads as a call and nothing here makes one safe.
 
 Sources (all keyless public endpoints, live-checked 2026-11-15):
   Binance  www.binance.com/bapi/composite/v1/public/cms/article/list/query?catalogId=48  (New Cryptocurrency Listing)
   OKX      www.okx.com/api/v5/support/announcements?annType=announcements-new-listings
-  Bybit    api.bybit.com/v5/announcements/index?type=new_crypto
   KuCoin   api.kucoin.com/api/v3/announcements?annType=new-listings (startTime reaches back a year)
 
 THE PRIOR-LISTING FACT. Every stored listing carries `prior_listings`: earlier announcements, on ANY tracked
@@ -54,7 +53,10 @@ CATEGORY = "exchange_listings"
 SOURCE_NAME = "exchange_announcements"
 HOLD_ALL_CANDIDATES = False
 
-DISPLAY = {"binance": "Binance", "okx": "OKX", "bybit": "Bybit", "kucoin": "KuCoin"}
+# Bybit removed 2026-12-12 (operator): it answered 403 to Railway on all three of its hosts. Its stored rows stay in the
+# database but are NOT part of the record (_load_known skips them): they stop at 2026-11-15, so counting them would let
+# a post say "no earlier listing" about an exchange we can no longer see.
+DISPLAY = {"binance": "Binance", "okx": "OKX", "kucoin": "KuCoin"}
 EXCHANGES = list(DISPLAY)
 
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; crypto-content-bot)", "Accept": "application/json"}
@@ -65,10 +67,7 @@ BINANCE_ARTICLE_URL = "https://www.binance.com/en/support/announcement/detail/{c
 # Hosts, tried in order. Found 2026-11-15 from the FIRST Railway cycle (the dev machine saw different data):
 #  * OKX answers by IP region. From Railway's US address, www.okx.com serves the OKX-US feed (en-us URLs, newest item 23
 #    days old, a different set of listings); my.okx.com (the EEA endpoint) serves the global feed from anywhere.
-#  * Bybit returns 403 to cloud/US addresses on api.bybit.com; its alternate API domains are tried after it.
 OKX_URLS = ["https://my.okx.com/api/v5/support/announcements", "https://www.okx.com/api/v5/support/announcements"]
-BYBIT_URLS = ["https://api.bybit.com/v5/announcements/index", "https://api.bytick.com/v5/announcements/index",
-              "https://api.bybit.nl/v5/announcements/index"]
 KUCOIN_URL = "https://api.kucoin.com/api/v3/announcements"
 KUCOIN_ARTICLE_URL = "https://www.kucoin.com/announcement/{slug}"
 
@@ -143,12 +142,6 @@ def parse_listing(exchange: str, title: str) -> list[dict]:
             if pm:
                 sym = pm.group(1)
                 tokens.append((_clean(pm.group(2) or sym), sym))
-
-    elif exchange == "bybit":
-        m = re.match(r"^Bybit to list (?P<rest>.+?)\s+on\s+spot\s*$", t, re.IGNORECASE)
-        if not m:
-            return []
-        tokens = _tokens_from_name_sym_list(m.group("rest"))
 
     elif exchange == "kucoin":
         if re.match(r"^KuCoin\b", t, re.IGNORECASE):          # "KuCoin Futures ...", "KuCoin Spot to List Tokenized ..."
@@ -230,12 +223,6 @@ def _okx_page(page: int, size: int) -> tuple[list[dict], int]:
     return rows, int(block.get("totalPage") or 1)
 
 
-def _bybit_page(page: int, size: int) -> list[dict]:
-    d = _first_working(BYBIT_URLS, {"locale": "en-US", "type": "new_crypto", "limit": size, "page": page})
-    return [{"id": a.get("url") or a["title"], "title": a["title"], "ts_ms": int(a["dateTimestamp"]),
-             "url": a.get("url") or "", "desc": a.get("description") or ""} for a in (d.get("result") or {}).get("list") or []]
-
-
 def _kucoin_page(page: int, size: int, start_ms: int | None) -> list[dict]:
     params = {"currentPage": page, "pageSize": size, "annType": "new-listings", "lang": "en_US"}
     if start_ms:
@@ -259,13 +246,11 @@ def fetch_exchange(exchange: str, *, backfill: bool) -> list[dict]:
         elif exchange == "okx":
             rows, tp = _okx_page(page, size)
             total_pages = min(pages, tp)
-        elif exchange == "bybit":
-            rows = _bybit_page(page, size)
         else:
             rows = _kucoin_page(page, size, start_ms)
         out += rows
         if not rows or page >= total_pages or (backfill and min(r["ts_ms"] for r in rows) < cutoff_ms) \
-                or (exchange in ("binance", "bybit", "kucoin") and len(rows) < size):
+                or (exchange in ("binance", "kucoin") and len(rows) < size):
             break
         time.sleep(CALL_DELAY_SECONDS)
     return out
@@ -349,7 +334,7 @@ def attach_prior_listings(candidates: list[dict], known: list[dict]) -> None:
         c["prior_listings"] = lines
         c["prior_count"] = len(lines)
         # The same exchange announcing the same token again within DUPLICATE_WINDOW_DAYS is a re-announcement
-        # (Bybit published "Bybit to List KOR Protocol" twice in two days), not a second listing.
+        # (seen live: one exchange published the same "to list" title twice in two days), not a second listing.
         window = DUPLICATE_WINDOW_DAYS * 86_400_000
         c["duplicate"] = any(u["exchange_key"] == c["exchange_key"] and same_token(c, u) and (
             # an earlier announcement by the same exchange ...
@@ -395,7 +380,7 @@ def _load_known(conn) -> list[dict]:
     known = []
     for r in rows:
         p = r["payload"] or {}
-        if not p.get("published_at") or not p.get("exchange_key"):
+        if not p.get("published_at") or p.get("exchange_key") not in DISPLAY:
             continue
         known.append({
             "external_id": r["external_id"], "stored": True, "exchange_key": p["exchange_key"], "exchange": p.get("exchange"),
@@ -428,7 +413,7 @@ def collect(backfill: bool = False) -> int:
             errors: dict[str, str] = {}
             stale: dict[str, int] = {}
             for ex in EXCHANGES:
-                # PER-EXCHANGE ISOLATION: one exchange's API being down must not cost the other three.
+                # PER-EXCHANGE ISOLATION: one exchange's API being down must not cost the others.
                 try:
                     rows = fetch_exchange(ex, backfill=backfill)
                 except Exception as exc:

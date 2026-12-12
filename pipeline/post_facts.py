@@ -270,7 +270,7 @@ def facts_exchange_listings(p: dict) -> str:
             return ""
 
     me = p.get("exchange")
-    others = [n for n in ("Binance", "OKX", "Bybit", "KuCoin") if n != me]
+    others = [n for n in ("Binance", "OKX", "KuCoin") if n != me]
     prior = p.get("prior_listings") or []
     if prior:
         prior_line = "YES -- " + "; ".join(
@@ -287,9 +287,9 @@ def facts_exchange_listings(p: dict) -> str:
     since = p.get("record_since") or {}
     record = ", ".join(f"{k} from {v}" for k, v in since.items()) or "unknown"
     # Derived from the same record, and the reason a thin announcement still has something true to say: how many of
-    # the four tracked exchanges list it now, and how long after the first one this listing came.
+    # the three tracked exchanges list it now, and how long after the first one this listing came.
     distinct = {x["exchange_key"] for x in prior} | {p.get("exchange_key")}
-    standing = f"listed on {len(distinct)} of the 4 tracked exchanges once this listing is counted"
+    standing = f"listed on {len(distinct)} of the 3 tracked exchanges once this listing is counted"
     if prior:
         try:
             gap = (_dt.datetime.fromisoformat(p["published_at"]) - _dt.datetime.fromisoformat(prior[0]["announced_at"])).total_seconds() / 86400
@@ -305,7 +305,7 @@ def facts_exchange_listings(p: dict) -> str:
     flag_line = f"\n- The exchange's own labels for it: {'; '.join(flags)}" if flags else ""
     name, sym = p.get("token_name"), p.get("symbol")
     token = f"{name} ({sym})" if name and name.upper() != (sym or "").upper() else f"{sym}"
-    return f"""Facts about this listing (the exchange's own announcement, plus the record we keep of every spot listing announced by Binance, OKX, Bybit and KuCoin):
+    return f"""Facts about this listing (the exchange's own announcement, plus the record we keep of every spot listing announced by Binance, OKX and KuCoin):
 - Exchange: {me}
 - Token: {token}
 - Announced: {day(p.get('published_at'))}, {(p.get('published_at') or '')[11:16]} UTC{trading_line}{flag_line}
@@ -705,7 +705,7 @@ FACT_SPECS: dict[str, FactSpec] = {
             "listing appears among the other tracked exchanges SINCE the month the facts give -- the window is part of the "
             "claim, because the record is short and a reader must never take it for 'never listed anywhere'. That prior-listing fact is the point of the post, not a "
             "footnote: it is the one thing a reader cannot get from the announcement itself. After it, say where that leaves "
-            "the token (how many of the four tracked exchanges list it now, and how long after the first one this "
+            "the token (how many of the three tracked exchanges list it now, and how long after the first one this "
             "announcement came) -- real, derived facts, never filler. Do not recite the record's start dates. Write "
             "dates like 'Nov 4'. Report an exchange label (Seed Tag, World Premiere) only as the "
             "exchange's own label."
@@ -713,7 +713,7 @@ FACT_SPECS: dict[str, FactSpec] = {
         guardrails=(
             "HARD RULES, no exceptions: facts only. No price, price move, market cap, volume or trading performance, and "
             "nothing that predicts or implies one (no 'pump', 'rally', 'surge', 'expected to rise', 'upside'). Never call "
-            "this a token's first listing anywhere, its debut, or brand new -- the record covers four exchanges and a "
+            "this a token's first listing anywhere, its debut, or brand new -- the record covers three exchanges and a "
             "limited period. Say 'no earlier listing among the other tracked exchanges since <month year>' ONLY when the "
             "facts say NO, using the word 'tracked' and the window the facts give. Never write 'first', 'new', 'newly' or "
             "'only' about the token itself. Never say what the project does or whether it is good. Never tell the "

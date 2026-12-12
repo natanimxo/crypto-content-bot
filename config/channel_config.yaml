@@ -71,7 +71,7 @@ crypto_wall_street:
   categories:
     - news            # shared with alpha_edge_crypto since 2026-09-30, see note above
     - whale_movements
-    - exchange_listings   # added 2026-11-15 (Phase 4): spot listings on Binance/OKX/Bybit/KuCoin, WS only
+    - exchange_listings   # added 2026-11-15 (Phase 4): spot listings on Binance/OKX/KuCoin, WS only
   region_profile: default
   soft_daily_cap: 16   # raised from 12 -- see 2026-09-30 note above
   chat_id: "-1001200205264"
