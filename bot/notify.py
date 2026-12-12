@@ -231,6 +231,11 @@ def preread_offers(conn, candidates: list) -> int:
     for category, row in candidates:
         if category != "earning_opportunities":
             continue
+        with llm_usage.tagged("earn_stack_preread"):
+            blocked = llm_usage.nonessential_blocked(conn)
+        if blocked:                                   # the daily LLM ceiling (pipeline/llm_usage.py): no pre-read today; the card goes out and the tap reads it
+            logger.warning("notify: daily LLM ceiling reached -- no pre-read for raw_item_id=%s (the tap will read it)", row["raw_item_id"])
+            continue
         raw_item = {"raw_item_id": row["raw_item_id"], "payload": row["payload"], "collected_at": row.get("collected_at"), "score": row["score"], "score_breakdown": row.get("score_breakdown")}
         try:
             with llm_usage.tagged("earn_stack_preread"):

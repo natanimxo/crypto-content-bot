@@ -76,6 +76,12 @@ def fetch_participation_steps(conn, url: str, title: str) -> dict | None:
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key or not url:
         return None
+    if llm_usage.account_blocked():            # the account refused a call a moment ago (402/401): do not fail again, note it so the read is not stored as final
+        llm_usage.note_api_error("blocked")
+        return None
+    if llm_usage.nonessential_blocked(conn):          # the daily ceiling (pre-read only)
+        llm_usage.note_api_error("ceiling")
+        return None
     # thinking disabled: with it on, a first live test spent all 700 output tokens on reasoning and returned an empty answer
     body = {"model": MODEL, "max_tokens": 900, "thinking": {"type": "disabled"}, "tools": [{"type": "deepseek_read_url"}],
             "messages": [{"role": "user", "content": _PROMPT.format(title=title[:120], url=url)}]}
@@ -83,6 +89,7 @@ def fetch_participation_steps(conn, url: str, title: str) -> dict | None:
         resp = post_json(API_URL, json_body=body, headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, timeout=90)
     except Exception as exc:
         logger.warning("enrich_landing: read_url call failed for %s: %s", url, exc)
+        llm_usage.record_failure(conn, provider="deepseek", model=MODEL, category="earning_opportunities", prompt_hash=llm_usage.prompt_fingerprint(url), exc=exc, prompt_chars=len(_PROMPT) + len(url) + len(title), tools=body["tools"])
         return None
     u = resp.get("usage") or {}
     try:

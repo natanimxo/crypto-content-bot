@@ -55,14 +55,14 @@ def generate_write(conn, category: str, prompt: str, *, model_override: str | No
         raise RuntimeError(f"Unknown write_model '{model}' for category '{category}'")
     provider_name, with_usage = PROVIDERS_WITH_USAGE[model]
     prompt_hash = llm_usage.prompt_fingerprint(prompt)
+    llm_usage.guard_nonessential(conn)          # past the daily ceiling a pre-read / library check is refused here (an approved card's write is never)
     try:
         extra = {k: v for k, v in (("system", system), ("temperature", temperature), ("max_tokens", max_tokens)) if v is not None}      # only what the caller asked for: every other call is unchanged
         text, usage = with_usage(prompt, **extra)
-    except Exception:
+    except Exception as exc:
         # A failed call still counts toward the daily call-count guard: a loop
-        # of failing calls is exactly the runaway it exists to catch.
-        llm_usage.record(conn, provider=provider_name, model=model, category=category, usage=None, ok=False,
-                         prompt_hash=prompt_hash)
+        # of failing calls is exactly the runaway it exists to catch. record_failure also stores WHY (http_402 ...).
+        llm_usage.record_failure(conn, provider=provider_name, model=model, category=category, prompt_hash=prompt_hash, exc=exc, prompt_chars=len(prompt) + len(system or ""))
         raise
     llm_usage.record(conn, provider=provider_name, model=usage.get("model") or model, category=category,
                      usage=usage, ok=True, prompt_hash=prompt_hash)

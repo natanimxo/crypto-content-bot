@@ -840,6 +840,223 @@ def main():
         ORD.build_enriched = boom
     check("pre-read: at the tap (and on every retry) the stored result is used -- the reader never runs again for the item", again is stored["enriched"], True)
 
+    # ---- 2026-12-12: DeepSeek ran out of balance. A failed call is recorded and NOT cached as a read; the plain fetch comes first; the balance is logged with tiered alerts and a runway.
+    import types
+    from datetime import timedelta
+    from pipeline import llm_usage as LU
+    check("failed calls: the reason is classified (402 = no balance, 429, 5xx, timeout, connection)", (LU.classify_error(RuntimeError("POST https://api.deepseek.com/chat/completions failed: 402 Client Error: Payment Required for url: https://x")),
+          LU.classify_error(RuntimeError("POST u failed: 503 Server Error: Service Unavailable")), LU.classify_error(RuntimeError("POST u failed: HTTPSConnectionPool: Read timed out. (read timeout=120)")),
+          LU.classify_error(RuntimeError("POST u failed: Connection reset by peer")), LU.classify_error(ValueError("bad json"))), ("http_402", "http_503", "timeout", "connection", "error"))
+    rec, real_post, real_record = [], ORD.post_json, ORD.llm_usage.record
+    os.environ["DEEPSEEK_API_KEY"] = "test"
+    calls_made = []
+    try:
+        ORD.llm_usage.record = lambda conn, **kw: rec.append(kw)
+        ORD.post_json = lambda *a, **k: (calls_made.append(1), (_ for _ in ()).throw(RuntimeError("POST u failed: 402 Client Error: Payment Required")))[1]
+        LU.begin_read()
+        r1 = ORD._chat(None, "prompt one")
+        r2 = ORD._chat(None, "prompt two")
+    finally:
+        ORD.post_json, ORD.llm_usage.record = real_post, real_record
+    check("failed calls: a reader call that RAISED is recorded (ok=False with the reason), and after a 402 the rest of the read skips the network", (r1, r2, len(calls_made), [(k["ok"], k["error"], k["usage"]) for k in rec], LU.read_errors(), LU.account_blocked()),
+          (None, None, 1, [(False, "http_402", None)], ["http_402", "blocked"], True))
+    LU.begin_read()
+    check("failed calls: begin_read starts a clean read", (LU.read_errors(), LU.account_blocked()), ([], False))
+
+    # build_enriched with an API error behind it is NOT final; the same read without one is
+    real = (ORD.extract_source_terms, ORD.read_page, ORD.search_official_urls, ORD.safe_get)
+    try:
+        ORD.search_official_urls = lambda *a, **k: []
+        ORD.safe_get = lambda url: {"final_url": url, "html": None, "status": None, "error": "x"}
+        ORD.extract_source_terms = lambda conn, p: (LU.note_api_error("http_402"), None)[1]
+        ORD.read_page = lambda conn, url, title: (LU.note_api_error("http_402"), (None, {"reader": "failed", "fetch": None, "final_url": url}))[1]
+        failed = ORD.build_enriched(None, {"title": "x", "landing_url": "https://trgo.co/uk", "url": "https://t.me/c/1", "description": "post"})
+        ORD.extract_source_terms = lambda conn, p: (LU.note_api_error("timeout"), None)[1]
+        ORD.read_page = lambda conn, url, title: (None, {"reader": "failed", "fetch": None, "final_url": url})
+        timed = ORD.build_enriched(None, {"title": "x", "landing_url": "https://trgo.co/uk", "url": "https://t.me/c/1", "description": "post", "enriched": {"attempts": 2}})
+        ORD.extract_source_terms = lambda conn, p: {"steps": ["a"], "reward": "20 EUR", "deadline": None, "eligibility": None, "cost": None, "minimums": None, "conditions": [], "title_en": "t", "post_en": "p"}
+        ORD.read_page = lambda conn, url, title: (None, {"reader": "empty", "fetch": "no_text", "final_url": url})
+        clean = ORD.build_enriched(None, {"title": "x", "landing_url": "https://trgo.co/uk", "url": "https://t.me/c/1", "description": "post"})
+    finally:
+        ORD.extract_source_terms, ORD.read_page, ORD.search_official_urls, ORD.safe_get = real
+    check("no failed read is cached: a 402 is kept as api_errors without using an attempt, a timeout uses one, a clean read has neither",
+          ((failed.get("api_errors"), failed.get("attempts"), ORD.is_settled(failed)), (timed.get("api_errors"), timed.get("attempts"), ORD.is_settled(timed)), ("api_errors" in clean, ORD.is_settled(clean))),
+          ((["http_402"], 0, False), (["timeout"], 3, True), (False, True)))
+    check("no failed read is cached: an old record (version 1, {}) is still read again; a settled version 2 is not", (ORD.is_settled({}), ORD.is_settled({"version": 1, "steps": ["x"]}), ORD.is_settled({"version": 2, "steps": []})), (False, False, True))
+    stored_fail = {"version": 2, "steps": ["from the post"], "from": "source_post", "steps_from": "source_post", "api_errors": ["http_402"], "attempts": 0, "read": {"landing": {"reader": "failed"}}}
+    reads = []
+    real = (ORD.extract_source_terms, ORD.read_page, ORD.search_official_urls, ORD.safe_get)
+    try:
+        ORD.extract_source_terms = lambda conn, p: None
+        ORD.read_page = lambda conn, url, title: (reads.append(url), ({"steps": ["page step"], "reward": None, "deadline": None, "eligibility": None, "cost": None, "minimums": None, "conditions": [], "title_en": None, "post_en": None}, {"reader": "ok", "fetch": "ok", "final_url": url}))[1]
+        ORD.search_official_urls = lambda *a, **k: []
+        ORD.safe_get = lambda url: {"final_url": url, "html": None, "status": None, "error": "x"}
+        redo = ORD.build_enriched(None, {"title": "x", "landing_url": "https://trgo.co/uk", "url": "https://t.me/c/1", "enriched": stored_fail})
+    finally:
+        ORD.extract_source_terms, ORD.read_page, ORD.search_official_urls, ORD.safe_get = real
+    check("no failed read is cached: the retry READS the landing page (steps taken from the source post are not a landing read) and the new result is final", (reads, redo["steps_from"], redo["steps"], "api_errors" in redo, ORD.is_settled(redo)),
+          (["https://trgo.co/uk"], "landing_page", ["page step"], False, True))
+
+    # plain fetch first, the URL reader only as the fallback
+    seen = []
+    page_html = "<html><p>" + "Open an account, verify your identity and send 50 EUR to get 20 EUR. " * 5 + "</p></html>"
+    real = (ORD.safe_get, ORD._chat, ORD.enrich_landing.fetch_participation_steps)
+    try:
+        ORD.safe_get = lambda url: {"final_url": url, "html": page_html, "status": 200, "error": None}
+        ORD._chat = lambda conn, prompt, **k: (seen.append("model_page"), ('{"steps": ["Open an account", "Send 50 EUR"], "reward": "20 EUR"}', {}))[1]
+        ORD.enrich_landing.fetch_participation_steps = lambda conn, url, title: (seen.append("url_reader"), None)[1]
+        t_ok, st_ok = ORD.read_page(None, "https://x.example/offer", "Offer")
+        seen.append("--")
+        ORD._chat = lambda conn, prompt, **k: (seen.append("model_page"), ('{"steps": [], "reward": "20 EUR"}', {}))[1]
+        ORD.enrich_landing.fetch_participation_steps = lambda conn, url, title: (seen.append("url_reader"), {"steps": ["Reader step"], "reward": None, "deadline": None, "eligibility": None, "cost": None})[1]
+        t_fb, st_fb = ORD.read_page(None, "https://x.example/offer", "Offer")
+        seen.append("--")
+        ORD.safe_get = lambda url: {"final_url": url, "html": None, "status": None, "error": "http_403"}
+        ORD._chat = lambda conn, prompt, **k: (seen.append("model_page"), None)[1]
+        ORD.enrich_landing.fetch_participation_steps = lambda conn, url, title: (seen.append("url_reader"), None)[1]
+        t_blk, st_blk = ORD.read_page(None, "https://x.example/offer", "Offer")
+    finally:
+        ORD.safe_get, ORD._chat, ORD.enrich_landing.fetch_participation_steps = real
+    check("plain fetch first: a page the fetch can read never reaches DeepSeek's URL reader; the reader runs only when the fetch found no steps (or could not get the page)", (seen, st_ok["reader"], t_ok["steps"], st_fb["reader"], t_fb["steps"], t_fb["reward"], st_blk["fetch"], t_blk is None),
+          (["model_page", "--", "model_page", "url_reader", "--", "url_reader"], "not_needed", ["Open an account", "Send 50 EUR"], "ok", ["Reader step"], "20 EUR", "http_403", True))
+
+    # the balance: stored every run, tiered alerts, runway
+    sent_kinds = []
+    real = (LU._alert_once_per_day, LU.runway)
+    try:
+        LU._alert_once_per_day = lambda conn, kind, text: (sent_kinds.append((kind, text)), True)[1]
+        LU.runway = lambda conn, b: {"est_per_day": 0.015, "measured_per_day": None, "burn_per_day": 0.015, "days": b / 0.015}
+        got = {}
+        for b, avail in [(2.0, True), (0.9, True), (0.45, True), (0.15, True), (0.0, True), (-0.08, False), (3.0, False)]:
+            sent_kinds.clear()
+            LU._check_balance(None, b, avail)
+            got[(b, avail)] = [k for k, _ in sent_kinds]
+        sent_kinds.clear(); LU._check_balance(None, 0.45, True); low_text = sent_kinds[0][1]
+    finally:
+        LU._alert_once_per_day, LU.runway = real
+    check("balance alerts: $1.00, $0.50 and $0.20 tiers (the lowest crossed one speaks), 'out' at zero, negative or when DeepSeek says unavailable", got,
+          {(2.0, True): [], (0.9, True): ["balance_1.00"], (0.45, True): ["balance_0.50"], (0.15, True): ["balance_0.20"], (0.0, True): ["balance_out"], (-0.08, False): ["balance_out"], (3.0, False): ["balance_out"]})
+    check("balance alerts: the text carries the runway in days", ("Runway: about 30 days" in low_text, "$0.45 left" in low_text), (True, True))
+
+    class FakeCur:
+        def __init__(self, answers):
+            self.answers, self.cur = answers, None
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, params=None): self.cur = self.answers.pop(0)
+        def fetchone(self): return self.cur
+        def fetchall(self): return self.cur
+    t0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    real_cursor = LU.dict_cursor
+    try:
+        # estimate: $0.07 over 7 days = $0.01/day; the balance fell $2.00 -> $1.90 -> $1.80 over 4 days (+ a top-up that must not count) = $0.05/day: the larger one is the runway
+        log = [{"ts": t0, "b": 2.00}, {"ts": t0 + timedelta(days=2), "b": 1.90}, {"ts": t0 + timedelta(days=3), "b": 5.00}, {"ts": t0 + timedelta(days=4), "b": 4.90}]
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.07}, list(log)])
+        rw = LU.runway(None, 4.90)
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.07}, [{"ts": t0, "b": 2.0}, {"ts": t0 + timedelta(hours=2), "b": 1.99}]])
+        rw_short = LU.runway(None, 1.99)
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.0}, []])
+        rw_none = LU.runway(None, 5.0)
+    finally:
+        LU.dict_cursor = real_cursor
+    check("runway: the larger of the estimated and the MEASURED daily drain (top-ups ignored); a log shorter than 2 days is not used; no spend at all gives no days",
+          ((round(rw["est_per_day"], 3), round(rw["measured_per_day"], 3), round(rw["days"])), (rw_short["measured_per_day"], round(rw_short["burn_per_day"], 3)), rw_none["days"]), ((0.01, 0.05, 98), (None, 0.01), None))
+    check("runway: the text says when the balance falls faster than the recorded calls explain", ("falling faster" in LU.runway_text(rw), "falling faster" in LU.runway_text(rw_short)), (True, False))
+
+    # the failure alert: 3 failed calls in an hour, any caller
+    alerts = []
+    real = (LU._send_anomaly_alert, LU.dict_cursor)
+    try:
+        LU._send_anomaly_alert = lambda conn, kind, key, text, now, realert: alerts.append((kind, key, text))
+        LU.dict_cursor = lambda conn: FakeCur([[{"error": "http_402", "n": 2, "categories": "earning_opportunities"}]])
+        LU._check_failures(None)
+        n_two = len(alerts)
+        LU.dict_cursor = lambda conn: FakeCur([[{"error": "http_402", "n": 4, "categories": "earning_opportunities"}, {"error": "timeout", "n": 1, "categories": "news"}]])
+        LU._check_failures(None)
+    finally:
+        LU._send_anomaly_alert, LU.dict_cursor = real
+    check("failure alert: 2 failed calls stay quiet; 5 (4x 402) alert, name the reasons and say a 402 means top up", (n_two, len(alerts), alerts[0][:2], "http_402 x4" in alerts[0][2], "top up" in alerts[0][2], "NOT cached" in alerts[0][2]), (0, 1, ("failures", "all"), True, True, True))
+
+    # ---- 2026-12-12: every attempt is logged (a timed-out request is still billed); the daily ceiling stops the non-essential calls
+    rows = []
+    real_rec = LU.record
+    try:
+        LU.record = lambda conn, **kw: rows.append((kw["error"], kw["ok"], kw["usage"]))
+        to = RuntimeError("POST u failed: Read timed out. (read timeout=120)"); to.attempt_errors = ["POST u failed: Read timed out.", "POST u failed: Read timed out.", "POST u failed: ConnectionError reset"]
+        last = LU.record_failure(None, provider="deepseek", model="m", category="c", prompt_hash="h", exc=to, prompt_chars=7000, tools=[{"type": "deepseek_read_url"}])
+        rows_timeout = list(rows); rows.clear()
+        pay = RuntimeError("x"); pay.attempt_errors = ["POST u failed: 402 Client Error: Payment Required"] * 3
+        LU.record_failure(None, provider="deepseek", model="m", category="c", prompt_hash="h", exc=pay, prompt_chars=7000)
+        rows_402 = list(rows)
+    finally:
+        LU.record = real_rec
+    est_tokens = int(7000 / 3.5) + 12000
+    check("every attempt is logged: 3 timed-out attempts = 3 rows (the earlier ones 'timeout:retry'), each with ESTIMATED prompt tokens (the prompt + what a read_url adds); a 402 is logged 3 times with NO cost (never billed)",
+          (last, [(e, ok) for e, ok, _ in rows_timeout], {u["prompt_tokens"] for _, _, u in rows_timeout}, [(e, u) for e, _, u in rows_402]),
+          ("connection", [("timeout:retry", False), ("timeout:retry", False), ("connection", False)], {est_tokens}, [("http_402:retry", None), ("http_402:retry", None), ("http_402", None)]))
+    check("every attempt is logged: only a timeout, a dropped connection or a 5xx may have been billed", [LU._billable(k) for k in ("timeout", "connection", "http_500", "http_503", "http_402", "http_429", "http_400")], [True, True, True, True, False, False, False])
+    est = LU.estimate_cost_usd("deepseek", {"prompt_tokens": est_tokens, "cache_hit_tokens": 0, "completion_tokens": 0}, now=datetime(2026, 12, 12, 14, tzinfo=timezone.utc))
+    check("every attempt is logged: a timed-out read_url attempt is costed as ~15k input tokens, not as nothing", round(est, 4), round(est_tokens * 0.15 / 1e6, 4))
+
+    # the daily ceiling: logged spend OR the balance's own fall; only the non-essential sources are refused
+    real_cursor = LU.dict_cursor
+    try:
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.35}, None, None])
+        st_spend = LU.ceiling_state(None)
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.02}, {"b": 1.50}, {"b": 1.10}])
+        st_drop = LU.ceiling_state(None)
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.02}, {"b": 1.50}, {"b": 5.00}])
+        st_topup = LU.ceiling_state(None)
+        LU.dict_cursor = lambda conn: FakeCur([{"s": 0.02}, {"b": 1.50}, {"b": 1.45}])
+        st_ok = LU.ceiling_state(None)
+    finally:
+        LU.dict_cursor = real_cursor
+    check("ceiling: logged spend past $0.30 hits it; so does a balance that fell $0.30 since the start of the day with little logged; a top-up and a normal day do not",
+          (st_spend["hit"], st_drop["hit"], round(st_drop["balance_drop"], 2), st_topup["hit"], st_ok["hit"]), (True, True, 0.4, False, False))
+    real_state = LU.ceiling_state
+    try:
+        LU.ceiling_state = lambda conn: {"hit": True}
+        LU._ceiling_cache["at"] = 0.0
+        res = {}
+        for src in ("earn_stack_preread", "wtal_library_bulk", "wtal_jokes_bulk", "wtal_written", None, "dev_earn_regen"):
+            LU._SOURCE = src
+            res[src] = LU.nonessential_blocked(None)
+        LU._SOURCE = "earn_stack_preread"
+        try:
+            LU.guard_nonessential(None); refused = False
+        except LU.CeilingReached:
+            refused = True
+    finally:
+        LU.ceiling_state, LU._SOURCE = real_state, None
+        LU._ceiling_cache.update(at=0.0, hit=False)
+    check("ceiling: when it is hit the pre-read and the library / joke checks are refused; a tap (no tag), a joke card's write and a dev script are not",
+          (res, refused), ({"earn_stack_preread": True, "wtal_library_bulk": True, "wtal_jokes_bulk": True, "wtal_written": False, None: False, "dev_earn_regen": False}, True))
+    chat_calls = []
+    real_post = ORD.post_json
+    try:
+        ORD.post_json = lambda *a, **k: (chat_calls.append(1), {"choices": [{"message": {"content": "x"}}], "usage": {}})[1]
+        LU.ceiling_state = lambda conn: {"hit": True}
+        LU._ceiling_cache["at"] = 0.0
+        LU.begin_read()
+        with LU.tagged("earn_stack_preread"):
+            pre = ORD._chat(None, "p")
+        errs_pre = LU.read_errors()
+        LU._ceiling_cache["at"] = 0.0
+        tap = ORD._chat(None, "p")
+    finally:
+        ORD.post_json, LU.ceiling_state = real_post, real_state
+        LU._ceiling_cache.update(at=0.0, hit=False)
+    check("ceiling: the reader's pre-read call is not made (and is noted so the read is not final); the same call at a tap is made", (pre, errs_pre, len(chat_calls), tap is not None), (None, ["ceiling"], 1, True))
+    n_pre = []
+    real_block, real_enrich = LU.nonessential_blocked, ORD.enrich_offer
+    try:
+        LU.nonessential_blocked = lambda conn: True
+        ORD.enrich_offer = lambda conn, raw_item, force=False: n_pre.append(1)
+        N.preread_offers(None, [("earning_opportunities", {"raw_item_id": 1, "payload": {}, "score": 60})])
+    finally:
+        LU.nonessential_blocked, ORD.enrich_offer = real_block, real_enrich
+    check("ceiling: with it hit, no Earn Stack pre-read runs at card creation (the card still goes out; the tap reads it)", n_pre, [])
+
     if FAILS:
         print(f"{len(FAILS)} MISMATCH(ES):")
         for f in FAILS:

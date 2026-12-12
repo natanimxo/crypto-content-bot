@@ -119,8 +119,12 @@ def get_json(url: str, *, params: dict | None = None, headers: dict | None = Non
 
 def post_json(url: str, *, json_body: dict | None = None, headers: dict | None = None,
               timeout: int = 30, retries: int = 3, backoff_seconds: float = 2.0):
-    """POST JSON and return parsed JSON response, with the same retry policy as get_json."""
+    """POST JSON and return parsed JSON response, with the same retry policy as get_json.
+
+    When every attempt fails, the raised error carries `attempt_errors`: the (redacted) reason of EACH attempt, so a paid API's caller can record every
+    attempt that may have been billed (a timed-out request is still generated and charged by DeepSeek), not just the last one (pipeline/llm_usage.record_failure)."""
     last_exc = None
+    attempt_errors: list[str] = []
     for attempt in range(1, retries + 1):
         try:
             resp = requests.post(url, json=json_body, headers=headers, timeout=timeout)
@@ -128,6 +132,8 @@ def post_json(url: str, *, json_body: dict | None = None, headers: dict | None =
             return resp.json()
         except (requests.RequestException, ValueError) as exc:
             last_exc = _redacted_failure(url, "POST", attempt, retries, exc)
+            attempt_errors.append(str(last_exc))
             if attempt < retries:
                 time.sleep(backoff_seconds * attempt)
+    last_exc.attempt_errors = attempt_errors
     raise last_exc

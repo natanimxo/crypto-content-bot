@@ -52,9 +52,16 @@ _URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
 
 # ------------------------------------------------------------------------------------------------ the model
 def _chat(conn, prompt: str, *, tools: list | None = None, max_tokens: int = 1200) -> tuple[str, dict] | None:
-    """One DeepSeek call (thinking off). (content, whole response) or None on any failure. Never raises into the write path."""
+    """One DeepSeek call (thinking off). (content, whole response) or None on any failure. Never raises into the write path. A call that RAISED is recorded (ok=False, with the reason) and noted for build_enriched,
+    which then does not store the read as final; once the account itself has refused (402/401) the rest of the read skips the network."""
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
+        return None
+    if llm_usage.account_blocked():
+        llm_usage.note_api_error("blocked")
+        return None
+    if llm_usage.nonessential_blocked(conn):          # the daily ceiling: a pre-read is refused, a tap's read is not
+        llm_usage.note_api_error("ceiling")
         return None
     body = {"model": MODEL, "max_tokens": max_tokens, "thinking": {"type": "disabled"}, "messages": [{"role": "user", "content": prompt}]}
     if tools:
@@ -63,6 +70,7 @@ def _chat(conn, prompt: str, *, tools: list | None = None, max_tokens: int = 120
         resp = post_json(API_URL, json_body=body, headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}, timeout=120)
     except Exception as exc:
         logger.warning("offer_reader: model call failed: %s", exc)
+        llm_usage.record_failure(conn, provider="deepseek", model=MODEL, category="earning_opportunities", prompt_hash=llm_usage.prompt_fingerprint(prompt[:300]), exc=exc, prompt_chars=len(prompt), tools=tools)
         return None
     u = resp.get("usage") or {}
     try:
@@ -237,18 +245,10 @@ def official_domain(final_url: str | None) -> str | None:
 
 # ------------------------------------------------------------------------------------------------ stage 2: the landing page
 def read_page(conn, url: str, title: str) -> tuple[dict | None, dict]:
-    """(terms, status) for ONE page: DeepSeek's URL reader first; when it fails or finds no steps, a plain fetch whose text DeepSeek reads. status = {reader: ok|empty|failed, fetch: ..., final_url}."""
-    status = {"reader": "failed", "fetch": None, "final_url": None}
+    """(terms, status) for ONE page. The PLAIN FETCH comes first (operator 2026-12-12: the text of a page costs ~3k tokens, DeepSeek's URL reader pulls 7-19k tokens of page into its context and was ~56% of the reader's cost);
+    DeepSeek's URL reader is the fallback, for a page the fetch could not get or the model found no steps in (a JS shell, a deeplink, a blocked host). status = {reader: not_needed|ok|empty|failed, fetch: ..., final_url}."""
+    status = {"reader": "not_needed", "fetch": None, "final_url": None}
     terms = None
-    try:
-        got = enrich_landing.fetch_participation_steps(conn, url, title)
-    except Exception:
-        got = None
-    if got:
-        terms = validate_terms({**got, "conditions": []})
-        status["reader"] = "ok" if terms and terms["steps"] else "empty"
-    if terms and terms["steps"]:
-        return terms, status
     fetched = safe_get(url)
     status["fetch"] = fetched["error"] or f"http_{fetched['status']}"
     status["final_url"] = fetched["final_url"]
@@ -256,11 +256,24 @@ def read_page(conn, url: str, title: str) -> tuple[dict | None, dict]:
         text = visible_text(fetched["html"])
         if len(text) >= 200:
             got2 = _chat(conn, _PAGE_PROMPT.format(title=title[:120], url=fetched["final_url"][:200], text=text), max_tokens=1200)
-            t2 = validate_terms(_extract_json(got2[0])) if got2 else None
-            status["fetch"] = "ok" if t2 else "read_nothing"
-            terms = merge_terms([terms, t2])
+            terms = validate_terms(_extract_json(got2[0])) if got2 else None
+            status["fetch"] = "ok" if terms else ("read_nothing" if got2 else "model_failed")
         else:
             status["fetch"] = "no_text"            # a page that builds itself in the browser (a JS shell): the fetch has nothing to read
+    if terms and terms["steps"]:
+        return terms, status
+    status["reader"] = "failed"
+    if llm_usage.account_blocked() or llm_usage.nonessential_blocked(conn):
+        llm_usage.note_api_error("blocked" if llm_usage.account_blocked() else "ceiling")
+        return terms, status
+    try:
+        got = enrich_landing.fetch_participation_steps(conn, url, title)
+    except Exception:
+        got = None
+    if got:
+        t1 = validate_terms({**got, "conditions": []})
+        status["reader"] = "ok" if t1 and t1["steps"] else "empty"
+        terms = merge_terms([terms, t1])           # what the fetch found first wins per field; the reader fills the gaps
     return terms, status
 
 
@@ -335,12 +348,13 @@ def build_enriched(conn, payload: dict, *, search: bool = True) -> dict:
     title = payload.get("title") or ""
     read: dict = {}
     prior = payload.get("enriched") or {}
+    llm_usage.begin_read()
     source = extract_source_terms(conn, payload)
     read["source_post"] = "ok" if source else "none"
     # stage 2: the landing page (a previous good read is reused, not paid for twice)
     page, final_url = None, None
     url = payload.get("landing_url") or payload.get("url")
-    if prior.get("steps") or prior.get("reward"):
+    if (prior.get("steps") or prior.get("reward")) and "landing_page" in (prior.get("from"), prior.get("steps_from")):      # only a page that WAS read is reused: steps taken from the source post are not a landing read
         page = validate_terms({k: prior.get(k) for k in ("steps", "reward", "deadline", "eligibility", "cost")})
         read["landing"] = {"reader": "reused"}
     elif url and not str(url).startswith("https://t.me/"):
@@ -375,14 +389,29 @@ def build_enriched(conn, payload: dict, *, search: bool = True) -> dict:
     enriched = {k: v for k, v in merged.items() if v}
     enriched.update({"version": VERSION, "from": steps_from or ("source_post" if source else "none"), "steps_from": steps_from, "read": read})
     enriched.setdefault("steps", [])
+    errors = llm_usage.read_errors()
+    if errors:        # a call FAILED (no balance, a timeout, a 5xx): this is not what the offer says, so it must not be kept as the final read (enrich_offer reads it again)
+        enriched["api_errors"] = sorted(set(errors))
+        enriched["attempts"] = (prior.get("attempts") or 0) + (1 if set(errors) - llm_usage.NOT_THE_ITEMS_FAULT else 0)      # an account problem is not the item's fault: it does not use up the attempts
     return enriched
 
 
+MAX_READ_ATTEMPTS = 3
+
+
+def is_settled(e) -> bool:
+    """A stored read that is final: version 2 and no API error behind it. A read in which a call FAILED (api_errors) is read again at the next pre-read / tap, until non-account failures used up MAX_READ_ATTEMPTS
+    (a page that always times out must not slow every tap forever)."""
+    if not isinstance(e, dict) or e.get("version", 0) < VERSION:
+        return False
+    return not e.get("api_errors") or (e.get("attempts") or 0) >= MAX_READ_ATTEMPTS
+
+
 def enrich_offer(conn, raw_item: dict, *, force: bool = False) -> dict:
-    """Idempotent: stored in payload['enriched'] (version 2) and reused. An older record (version 1 or the failed `{}`) is read again."""
+    """Idempotent: stored in payload['enriched'] (version 2) and reused. An older record (version 1 or the failed `{}`) is read again, and so is a read in which an API call failed (is_settled)."""
     payload = raw_item["payload"]
     cur_enriched = payload.get("enriched")
-    if not force and isinstance(cur_enriched, dict) and cur_enriched.get("version", 0) >= VERSION:
+    if not force and is_settled(cur_enriched):
         return cur_enriched
     if payload.get("steps_text"):
         old = enrich_landing.enrich_item(conn, raw_item) or {}                # a source that states its own steps (GamerPower, Epic): kept as before
